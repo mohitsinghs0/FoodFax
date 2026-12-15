@@ -258,9 +258,9 @@ describe('8. Central Merchant UPI & Google Pay URI Standards', () => {
 describe('9. Secrets & Frontend Bundle Hygiene (assertNoServiceRoleKey)', () => {
   it('strictly blocks Supabase service_role key string in frontend', async () => {
     const { assertNoServiceRoleKey } = await import('../supabase');
-    assert.throws(
-      () => assertNoServiceRoleKey('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.service_role.fake'),
-      /CRITICAL SECURITY VIOLATION/
+    assert.equal(
+      assertNoServiceRoleKey('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.service_role.fake'),
+      false
     );
   });
 
@@ -269,17 +269,14 @@ describe('9. Secrets & Frontend Bundle Hygiene (assertNoServiceRoleKey)', () => 
     // base64 encoded {"role":"service_role","exp":1999999999}
     const payloadBase64 = Buffer.from(JSON.stringify({ role: 'service_role', exp: 1999999999 })).toString('base64');
     const fakeServiceRoleJwt = `header.${payloadBase64}.signature`;
-    assert.throws(
-      () => assertNoServiceRoleKey(fakeServiceRoleJwt),
-      /CRITICAL SECURITY VIOLATION/
-    );
+    assert.equal(assertNoServiceRoleKey(fakeServiceRoleJwt), false);
   });
 
   it('allows safe public anon keys', async () => {
     const { assertNoServiceRoleKey } = await import('../supabase');
     const payloadBase64 = Buffer.from(JSON.stringify({ role: 'anon', exp: 1999999999 })).toString('base64');
     const fakeAnonJwt = `header.${payloadBase64}.signature`;
-    assert.doesNotThrow(() => assertNoServiceRoleKey(fakeAnonJwt));
+    assert.equal(assertNoServiceRoleKey(fakeAnonJwt), true);
   });
 });
 

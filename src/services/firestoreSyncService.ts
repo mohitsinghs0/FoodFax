@@ -1196,9 +1196,11 @@ class SupabaseSyncService {
 
     try {
       const safePaymentStatus =
-        order.paymentStatus === 'INITIATED' || order.paymentStatus === 'PROCESSING'
+        order.paymentStatus === 'PAID'
+          ? 'PENDING' // Client cannot directly mint 'PAID' in database; stays PENDING until owner accepts or webhook verifies
+          : order.paymentStatus === 'INITIATED' || order.paymentStatus === 'PROCESSING'
           ? 'PENDING'
-          : order.paymentStatus || 'PENDING';
+          : order.paymentStatus || 'COLLECT_ON_DELIVERY';
 
       // 0. Resolve canonical shop primary key in case order.shopId was a slug or custom reference
       let resolvedShopId = order.shopId;
@@ -1249,9 +1251,10 @@ class SupabaseSyncService {
         updated_at: new Date().toISOString(),
       };
 
-      // 1. Save in orders table
-      const { error: orderError } = await supabase.from('orders').upsert(dbOrder);
-      if (orderError) {
+      // 1. Save in orders table (Insert with minimal representation so RLS doesn't block evaluation)
+      const { error: orderError } = await supabase.from('orders').insert(dbOrder);
+      // Code 23505 = duplicate primary key (order was already successfully stored)
+      if (orderError && orderError.code !== '23505') {
         console.warn('[Supabase] Client direct order save returned error, attempting serverless fallback:', orderError);
         let fallbackSucceeded = false;
         try {
@@ -1270,7 +1273,7 @@ class SupabaseSyncService {
 
         if (!fallbackSucceeded) {
           console.error('[Supabase] Error saving order to PostgreSQL:', orderError);
-          // Never silently swallow database errors during checkout — surface actionable error
+          // Surface actionable error
           throw new Error(
             `Failed to save order to PostgreSQL: ${orderError.message || 'Database error'}. Code: ${orderError.code || 'UNKNOWN'}`
           );
@@ -1289,8 +1292,8 @@ class SupabaseSyncService {
           is_veg: it.isVeg,
           created_at: order.createdAt || new Date().toISOString(),
         }));
-        const { error: itemsError } = await supabase.from('order_items').upsert(orderItemRows);
-        if (itemsError) {
+        const { error: itemsError } = await supabase.from('order_items').insert(orderItemRows);
+        if (itemsError && itemsError.code !== '23505') {
           console.error('[Supabase] Error saving order_items:', itemsError);
         }
       }
@@ -1298,19 +1301,19 @@ class SupabaseSyncService {
       // 3. Save payment record in payments table (with UTR in transaction_id)
       if (order.paymentMethod === 'PAY_ONLINE' || order.utrNumber) {
         const now = new Date().toISOString();
-        const { error: payError } = await supabase.from('payments').upsert({
+        const { error: payError } = await supabase.from('payments').insert({
           id: `pay-${order.id}`,
           order_id: order.id,
           shop_id: resolvedShopId,
           payment_mode: order.paymentMethod || 'PAY_ONLINE',
-          payment_status: safePaymentStatus,
+          payment_status: 'PENDING',
           amount: order.total,
           transaction_id: order.utrNumber || null,
           provider: order.utrNumber ? 'direct_upi_utr' : 'upiqrpay',
-          paid_at: safePaymentStatus === 'PAID' ? now : null,
+          paid_at: null,
           updated_at: now,
         });
-        if (payError) {
+        if (payError && payError.code !== '23505') {
           console.error('[Supabase] Error saving payments:', payError);
         }
       }
@@ -1331,15 +1334,26 @@ class SupabaseSyncService {
   public async getOrder(orderId: string): Promise<Order | null> {
     this.startSync();
     try {
+      let orderDoc: any = null;
       const [{ data, error }, liveShops] = await Promise.all([
         supabase.from('orders').select('*').eq('id', orderId).maybeSingle(),
         this.getShops(true),
       ]);
 
-      if (error || !data) return null;
+      if (data) {
+        orderDoc = data;
+      } else {
+        // Fallback to security-definer RPC for guest customers
+        const { data: rpcData } = await supabase.rpc('get_order_by_id', { p_order_id: orderId });
+        if (rpcData && rpcData.length > 0) {
+          orderDoc = rpcData[0];
+        }
+      }
+
+      if (!orderDoc) return null;
 
       // Verify that the order's shop still exists in the live shops table
-      const orderShopId = String(data.shop_id || data.shopId || '').trim().toLowerCase();
+      const orderShopId = String(orderDoc.shop_id || orderDoc.shopId || '').trim().toLowerCase();
       const shopExists = liveShops.some(
         (s) =>
           String(s.id || '').trim().toLowerCase() === orderShopId ||
@@ -1364,7 +1378,15 @@ class SupabaseSyncService {
           .maybeSingle(),
       ]);
 
-      const items: OrderItem[] = (itemRows || []).map((it) => ({
+      let resolvedItemRows = itemRows;
+      if (!resolvedItemRows || resolvedItemRows.length === 0) {
+        const { data: rpcItems } = await supabase.rpc('get_order_items_by_order_id', { p_order_id: orderId });
+        if (rpcItems && rpcItems.length > 0) {
+          resolvedItemRows = rpcItems;
+        }
+      }
+
+      const items: OrderItem[] = (resolvedItemRows || []).map((it) => ({
         id: it.id,
         menuItemId: it.menu_item_id || it.id,
         name: it.name,
@@ -1374,9 +1396,9 @@ class SupabaseSyncService {
       }));
 
       return normalizeOrderDoc({
-        ...data,
+        ...orderDoc,
         items,
-        utr_number: paymentRow?.transaction_id || data.utr_number,
+        utr_number: paymentRow?.transaction_id || orderDoc.utr_number,
       });
     } catch (err) {
       console.warn('[Supabase] Error getting order:', err);
@@ -1430,6 +1452,7 @@ class SupabaseSyncService {
         supabase
           .from('orders')
           .select('*, order_items(*), payments(transaction_id, payment_status, paid_at)')
+          .select('*, order_items(*)')
           .eq('customer_id', customerId)
           .order('created_at', { ascending: false })
           .limit(limit),
@@ -1517,6 +1540,14 @@ class SupabaseSyncService {
           updates.refund_reason = details?.cancellationReason || 'Cancelled';
           updates.refund_requested_at = now;
         }
+      }
+
+      if (status === 'CANCELLED' && (details?.cancelledBy === 'customer' || changedBy === 'customer')) {
+        const { error: rpcCancelErr } = await supabase.rpc('customer_cancel_order', {
+          p_order_id: orderId,
+          p_cancellation_reason: details?.cancellationReason || 'Cancelled by customer',
+        });
+        if (!rpcCancelErr) return;
       }
 
       await supabase.from('orders').update(updates).eq('id', orderId);
@@ -1881,14 +1912,23 @@ class SupabaseSyncService {
   ): Promise<void> {
     this.startSync();
     try {
-      const now = new Date().toISOString();
-      await supabase.from('orders').update({
-        rating,
-        review_text: reviewText,
-        feedback_tags: feedbackTags,
-        reviewed_at: now,
-        updated_at: now,
-      }).eq('id', orderId);
+      const { error: rpcErr } = await supabase.rpc('submit_order_review', {
+        p_order_id: orderId,
+        p_rating: rating,
+        p_review_text: reviewText,
+        p_feedback_tags: feedbackTags,
+      });
+
+      if (rpcErr) {
+        const now = new Date().toISOString();
+        await supabase.from('orders').update({
+          rating,
+          review_text: reviewText,
+          feedback_tags: feedbackTags,
+          reviewed_at: now,
+          updated_at: now,
+        }).eq('id', orderId);
+      }
     } catch (err) {
       console.warn('[Supabase] Error saving order review:', err);
     } finally {

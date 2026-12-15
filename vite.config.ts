@@ -69,6 +69,7 @@ export default defineConfig(() => {
     server: {
       port: 3000,
       host: '0.0.0.0', // Accessible on local network (Mac Mini LAN)
+      allowedHosts: ['foodfax.com'],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
@@ -78,6 +79,23 @@ export default defineConfig(() => {
     preview: {
       port: 3000,
       host: '0.0.0.0',
+      allowedHosts: ['foodfax.com'],
+    },
+    build: {
+      chunkSizeWarningLimit: 600,
+      rolldownOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/react/') || id.includes('/react-dom/')) return 'vendor-react';
+            if (id.includes('/@supabase/')) return 'vendor-supabase';
+            if (id.includes('/leaflet/')) return 'vendor-maps';
+            if (id.includes('/recharts/') || id.includes('/d3-')) return 'vendor-charts';
+            if (id.includes('/lucide-react/') || id.includes('/motion/')) return 'vendor-ui';
+            return undefined;
+          },
+        },
+      },
     },
   };
 });

@@ -1629,7 +1629,7 @@ class AuthService {
               for (const row of uRes.data) {
                 await supabase
                   .from('users')
-                  .update({ password: newPassword, updated_at: new Date().toISOString() })
+                  .update({ updated_at: new Date().toISOString() })
                   .eq('id', row.id);
               }
             }
@@ -1638,7 +1638,7 @@ class AuthService {
               for (const row of cRes.data) {
                 await supabase
                   .from('customers')
-                  .update({ password: newPassword, updated_at: new Date().toISOString() })
+                  .update({ updated_at: new Date().toISOString() })
                   .eq('id', row.id);
               }
             }
@@ -1652,7 +1652,7 @@ class AuthService {
               for (const row of uRes.data) {
                 await supabase
                   .from('users')
-                  .update({ password: newPassword, updated_at: new Date().toISOString() })
+                  .update({ updated_at: new Date().toISOString() })
                   .eq('id', row.id);
               }
             }
@@ -1661,7 +1661,7 @@ class AuthService {
               for (const row of cRes.data) {
                 await supabase
                   .from('customers')
-                  .update({ password: newPassword, updated_at: new Date().toISOString() })
+                  .update({ updated_at: new Date().toISOString() })
                   .eq('id', row.id);
               }
             }

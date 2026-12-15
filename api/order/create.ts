@@ -29,7 +29,7 @@ function getSupabaseServer() {
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.VITE_SUPABASE_SERVICE_ROLE_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzkyNTE3Njk3LCJleHAiOjE5NTAxOTc2OTd9.m-Kkdq0uf2fr0365ulaLFOW-kWdXO35kaZnJSV_oCwo';
+    '';
   return createClient(SUPABASE_URL, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -102,7 +102,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     // 1. Validate Shop: must be active and not closed
     const { data: shop, error: shopErr } = await supabase
       .from('shops')
-      .select('id, name, is_active, is_accepting_orders')
+      .select('id, name, is_active, is_open')
       .eq('id', dbOrder.shop_id)
       .maybeSingle();
 
@@ -111,7 +111,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       return;
     }
 
-    if (shop.is_accepting_orders === false) {
+    if (shop.is_open === false) {
       sendJson(res, 422, { success: false, message: 'Shop is currently closed and not accepting orders.' }, req);
       return;
     }
@@ -186,9 +186,9 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       updated_at: new Date().toISOString(),
     };
 
-    // 5. Insert order using service role
-    const { error: orderError } = await supabase.from('orders').upsert(finalOrder);
-    if (orderError) {
+    // 5. Insert order (insert-only so anon fallback also passes RLS cleanly)
+    const { error: orderError } = await supabase.from('orders').insert(finalOrder);
+    if (orderError && orderError.code !== '23505') {
       console.error('[API Order Create] Error inserting order:', orderError);
       sendJson(res, 500, { success: false, message: orderError.message }, req);
       return;
@@ -196,7 +196,10 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
 
     // 6. Insert verified line items
     if (sanitizedOrderItems.length > 0) {
-      await supabase.from('order_items').upsert(sanitizedOrderItems);
+      const { error: itemsErr } = await supabase.from('order_items').insert(sanitizedOrderItems);
+      if (itemsErr && itemsErr.code !== '23505') {
+        console.warn('[API Order Create] Line items insert note:', itemsErr.message);
+      }
     }
 
     sendJson(res, 200, {

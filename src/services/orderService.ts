@@ -889,7 +889,7 @@ export const orderService = {
       orderType: pick.type,
       tableNumber: pick.tableNumber,
       paymentMethod: pick.type === 'DINE_IN' ? 'PAY_ONLINE' : 'CASH_AT_COUNTER',
-      paymentStatus: pick.type === 'DINE_IN' ? 'PAID' : 'COLLECT_ON_DELIVERY',
+      paymentStatus: pick.type === 'DINE_IN' ? 'PENDING' : 'COLLECT_ON_DELIVERY',
       orderStatus: 'PENDING',
       items: pick.items,
       subtotal,

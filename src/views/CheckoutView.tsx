@@ -454,7 +454,7 @@ export const CheckoutView: React.FC = () => {
         orderType,
         tableNumber: orderType === 'DINE_IN' ? safeTableNumber : undefined,
         paymentMethod: 'PAY_ONLINE',
-        paymentStatus: 'PAID',
+        paymentStatus: 'PENDING',
         utrNumber: utrString,
         items: orderItems,
         subtotal: orderSubtotal,

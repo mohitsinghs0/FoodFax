@@ -86,20 +86,24 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     }
 
     const webhookSecret = (order as any)?.shops?.upiqrpay_webhook_secret || PLATFORM_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      if (!signature) {
-        sendJson(res, 401, { success: false, message: 'Missing X-Upiqrpay-Signature header' });
-        return;
-      }
-      const expectedSignature = crypto
-        .createHmac('sha256', webhookSecret)
-        .update(rawBody)
-        .digest('hex');
+    if (!webhookSecret) {
+      console.error('[Webhook] Neither shop webhook secret nor platform webhook secret is configured. Refusing unsigned webhook.');
+      sendJson(res, 500, { success: false, message: 'Server webhook secret unconfigured' });
+      return;
+    }
 
-      if (expectedSignature !== signature) {
-        sendJson(res, 401, { success: false, message: 'Invalid webhook signature' });
-        return;
-      }
+    if (!signature) {
+      sendJson(res, 401, { success: false, message: 'Missing X-Upiqrpay-Signature header' });
+      return;
+    }
+    const expectedSignature = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(rawBody)
+      .digest('hex');
+
+    if (expectedSignature !== signature) {
+      sendJson(res, 401, { success: false, message: 'Invalid webhook signature' });
+      return;
     }
 
     if (status === 'success' || payload.event === 'payment.success') {
