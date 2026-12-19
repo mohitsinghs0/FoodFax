@@ -78,6 +78,7 @@ export const CheckoutView: React.FC = () => {
   const [orderErrorDetail, setOrderErrorDetail] = useState<{ message: string; onRetry: () => void } | null>(null);
   const [attemptedUpiApp, setAttemptedUpiApp] = useState<UpiAppType | null>(null);
   const [showDeclineFallbackHelp, setShowDeclineFallbackHelp] = useState(false);
+  const [showDirectAppLinks, setShowDirectAppLinks] = useState(false);
   const [copiedField, setCopiedField] = useState<'upi' | 'amount' | null>(null);
   const [qrHelperStatus, setQrHelperStatus] = useState<string | null>(null);
   const [isSavingQr, setIsSavingQr] = useState(false);
@@ -569,6 +570,7 @@ export const CheckoutView: React.FC = () => {
     setPaymentUtr(null);
     setAttemptedUpiApp(null);
     setShowDeclineFallbackHelp(false);
+    setShowDirectAppLinks(false);
     setQrHelperStatus(null);
     setCopiedField(null);
     setErrorMessage(null);
@@ -1203,168 +1205,205 @@ export const CheckoutView: React.FC = () => {
                           App showed &ldquo;Payment to this receiver was declined&rdquo;?
                         </p>
                         <p className="text-[11px] text-amber-900 mt-0.5 leading-snug">
-                          NPCI security blocks some direct browser redirects on merchant QR VPAs. Use QR Gallery Scan or UPI ID below — it works 100%:
+                          NPCI security blocks direct browser redirects on un-signed merchant QR VPAs. Use QR Scan / Gallery Upload or Copy UPI ID below — it works 100%:
                         </p>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {(() => {
+                  const hasSignedGatewayIntent = Boolean(upiData?.signedUpiLink);
+                  const gpayHref = getUpiAppHref('gpay');
+                  const phonePeHref = getUpiAppHref('phonepe');
+                  const paytmHref = getUpiAppHref('paytm');
+                  const bhimHref = getUpiAppHref('bhim');
+
+                  const renderDirectAppGrid = (includeGpay: boolean) => (
                     <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={handleSaveQrForGpay}
-                        disabled={isSavingQr}
-                        className="py-2 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{isSavingQr ? 'Saving QR...' : 'Save QR for GPay'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(activeMerchantPa, 'upi')}
-                        className="py-2 px-2.5 rounded-xl bg-white hover:bg-amber-100/60 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedField === 'upi' ? 'UPI ID Copied!' : 'Copy UPI ID'}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Direct 1-Tap UPI Apps Grid (GPay, PhonePe, Paytm, BHIM) */}
-                <div className="space-y-2">
-                  <span className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
-                    Pay ₹{payableAmount} Directly with UPI App
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(() => {
-                      const gpayHref = getUpiAppHref('gpay');
-                      const phonePeHref = getUpiAppHref('phonepe');
-                      const paytmHref = getUpiAppHref('paytm');
-                      const bhimHref = getUpiAppHref('bhim');
-                      return (
-                        <>
-                          <a
-                            href={gpayHref}
-                            target={/^https?:/i.test(gpayHref) ? '_blank' : undefined}
-                            rel="noreferrer"
-                            onClick={() => handleUpiAppClick('gpay')}
-                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                          >
-                            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                              G
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-xs font-black text-slate-900 truncate">Google Pay</span>
-                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                            </div>
-                          </a>
-
-                          <a
-                            href={phonePeHref}
-                            target={/^https?:/i.test(phonePeHref) ? '_blank' : undefined}
-                            rel="noreferrer"
-                            onClick={() => handleUpiAppClick('phonepe')}
-                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-purple-500 hover:bg-purple-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                          >
-                            <div className="w-7 h-7 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                              Pe
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-xs font-black text-slate-900 truncate">PhonePe</span>
-                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                            </div>
-                          </a>
-
-                          <a
-                            href={paytmHref}
-                            target={/^https?:/i.test(paytmHref) ? '_blank' : undefined}
-                            rel="noreferrer"
-                            onClick={() => handleUpiAppClick('paytm')}
-                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-sky-500 hover:bg-sky-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                          >
-                            <div className="w-7 h-7 rounded-lg bg-sky-500 text-white font-black text-[10px] flex items-center justify-center shrink-0">
-                              Paytm
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-xs font-black text-slate-900 truncate">Paytm UPI</span>
-                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                            </div>
-                          </a>
-
-                          <a
-                            href={bhimHref}
-                            target={/^https?:/i.test(bhimHref) ? '_blank' : undefined}
-                            rel="noreferrer"
-                            onClick={() => handleUpiAppClick('bhim')}
-                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                          >
-                            <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
-                              UPI
-                            </div>
-                            <div className="min-w-0">
-                              <span className="block text-xs font-black text-slate-900 truncate">Any UPI App</span>
-                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                            </div>
-                          </a>
-                        </>
-                      );
-                    })()}
-                  </div>
-                </div>
-
-                {/* Dynamic QR Code Box */}
-                {activeQrCodeUrl && (
-                  <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-100 flex flex-col items-center justify-center relative">
-                    <img
-                      src={activeQrCodeUrl}
-                      alt="UPI Payment QR Code"
-                      className="w-44 h-44 sm:w-48 sm:h-48 rounded-xl object-contain bg-white p-2 shadow-xs border border-slate-200"
-                    />
-                    <div className="mt-2 text-center">
-                      <p className="text-[11px] font-bold text-slate-700">Or Scan QR with Google Pay / PhonePe / Paytm</p>
-                      <p className="text-[10px] text-slate-400">
-                        Amount ₹{payableAmount} is pre-filled • Auto-detects payment in 2–3 seconds
-                      </p>
-                    </div>
-
-                    {/* Same-Device Mobile Helpers: Save QR for GPay Gallery Upload OR Copy UPI ID */}
-                    <div className="w-full mt-3 pt-2.5 border-t border-slate-200/80 space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={handleSaveQrForGpay}
-                          disabled={isSavingQr}
-                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      {includeGpay && (
+                        <a
+                          href={gpayHref}
+                          target={/^https?:/i.test(gpayHref) ? '_blank' : undefined}
+                          rel="noreferrer"
+                          onClick={() => handleUpiAppClick('gpay')}
+                          className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 bg-white transition-all shadow-2xs cursor-pointer"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{isSavingQr ? 'Saving...' : 'Save QR for GPay'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyText(activeMerchantPa, 'upi')}
-                          className="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                          <span>{copiedField === 'upi' ? 'Copied UPI ID!' : 'Copy UPI ID'}</span>
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
-                        <span className="font-mono truncate">{activeMerchantPa}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyText((payableAmount || 0).toFixed(2), 'amount')}
-                          className="text-blue-600 font-bold hover:underline shrink-0 ml-2 cursor-pointer"
-                        >
-                          {copiedField === 'amount' ? 'Copied!' : `Copy ₹${(payableAmount || 0).toFixed(2)}`}
-                        </button>
-                      </div>
-                      {qrHelperStatus && (
-                        <p className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-2 leading-snug">
-                          {qrHelperStatus}
-                        </p>
+                          <div className="w-7 h-7 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                            G
+                          </div>
+                          <div className="min-w-0">
+                            <span className="block text-xs font-black text-slate-900 truncate">Google Pay</span>
+                            <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
+                          </div>
+                        </a>
                       )}
+
+                      <a
+                        href={phonePeHref}
+                        target={/^https?:/i.test(phonePeHref) ? '_blank' : undefined}
+                        rel="noreferrer"
+                        onClick={() => handleUpiAppClick('phonepe')}
+                        className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-purple-500 hover:bg-purple-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                      >
+                        <div className="w-7 h-7 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                          Pe
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-xs font-black text-slate-900 truncate">PhonePe</span>
+                          <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Direct Link</span>
+                        </div>
+                      </a>
+
+                      <a
+                        href={paytmHref}
+                        target={/^https?:/i.test(paytmHref) ? '_blank' : undefined}
+                        rel="noreferrer"
+                        onClick={() => handleUpiAppClick('paytm')}
+                        className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-sky-500 hover:bg-sky-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                      >
+                        <div className="w-7 h-7 rounded-lg bg-sky-500 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                          Paytm
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-xs font-black text-slate-900 truncate">Paytm UPI</span>
+                          <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Direct Link</span>
+                        </div>
+                      </a>
+
+                      <a
+                        href={bhimHref}
+                        target={/^https?:/i.test(bhimHref) ? '_blank' : undefined}
+                        rel="noreferrer"
+                        onClick={() => handleUpiAppClick('bhim')}
+                        className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                      >
+                        <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                          UPI
+                        </div>
+                        <div className="min-w-0">
+                          <span className="block text-xs font-black text-slate-900 truncate">Other UPI App</span>
+                          <span className="block text-[9px] text-slate-500">BHIM / Bank UPI</span>
+                        </div>
+                      </a>
                     </div>
-                  </div>
-                )}
+                  );
+
+                  return (
+                    <>
+                      {/* When NPCI-signed gateway link is present, 1-tap GPay / app redirect is primary */}
+                      {hasSignedGatewayIntent && (
+                        <div className="space-y-2">
+                          <span className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
+                            Pay ₹{payableAmount} Directly with UPI App
+                          </span>
+                          {renderDirectAppGrid(true)}
+                        </div>
+                      )}
+
+                      {/* Primary Verified QR Code & Google Pay Same-Device Card */}
+                      {activeQrCodeUrl && (
+                        <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/80 flex flex-col items-center justify-center relative">
+                          <div className="w-full flex items-center justify-between mb-2">
+                            <span className="text-[11px] font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                              <QrCode className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Scan QR to Pay (100% Working)</span>
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              ₹{payableAmount}
+                            </span>
+                          </div>
+
+                          <img
+                            src={activeQrCodeUrl}
+                            alt="UPI Payment QR Code"
+                            className="w-44 h-44 sm:w-48 sm:h-48 rounded-xl object-contain bg-white p-2 shadow-xs border border-slate-200"
+                          />
+                          <div className="mt-2 text-center">
+                            <p className="text-[11px] font-bold text-slate-800">
+                              Scan with Google Pay, PhonePe or Paytm
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              Paying {activeMerchantPn} • Amount ₹{payableAmount} is pre-filled
+                            </p>
+                          </div>
+
+                          {/* Paying on same phone with Google Pay: QR Gallery Upload + Copy UPI ID */}
+                          <div className="w-full mt-3 pt-2.5 border-t border-slate-200/80 space-y-2">
+                            <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-700">
+                              <Smartphone className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              <span>Paying with Google Pay on this same phone?</span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={handleSaveQrForGpay}
+                                disabled={isSavingQr}
+                                className="py-2.5 px-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{isSavingQr ? 'Saving QR...' : 'Save QR for GPay'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(activeMerchantPa, 'upi')}
+                                className="py-2.5 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                                <span>{copiedField === 'upi' ? 'Copied UPI ID!' : 'Copy UPI ID'}</span>
+                              </button>
+                            </div>
+
+                            <p className="text-[10px] text-slate-500 leading-snug bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                              In Google Pay: tap <strong className="text-slate-700">Scan any QR → Upload from gallery</strong> (using saved QR) OR tap <strong className="text-slate-700">Pay UPI ID</strong> and paste below. This avoids NPCI&apos;s browser-redirect block.
+                            </p>
+
+                            <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
+                              <span className="font-mono truncate">{activeMerchantPa}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText((payableAmount || 0).toFixed(2), 'amount')}
+                                className="text-blue-600 font-bold hover:underline shrink-0 ml-2 cursor-pointer"
+                              >
+                                {copiedField === 'amount' ? 'Copied!' : `Copy ₹${(payableAmount || 0).toFixed(2)}`}
+                              </button>
+                            </div>
+
+                            {qrHelperStatus && (
+                              <p className="text-[10px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg p-2 leading-snug">
+                                {qrHelperStatus}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Secondary direct app links for PhonePe / Paytm / UPI Chooser when unsigned */}
+                      {!hasSignedGatewayIntent && (
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowDirectAppLinks((prev) => !prev)}
+                            className="w-full py-1.5 text-center text-[11px] font-bold text-slate-600 hover:text-slate-900 cursor-pointer transition-colors"
+                          >
+                            {showDirectAppLinks
+                              ? 'Hide direct app redirect buttons ▲'
+                              : 'Using PhonePe / Paytm on this phone? Try direct app link →'}
+                          </button>
+                          {showDirectAppLinks && (
+                            <div className="space-y-1.5">
+                              {renderDirectAppGrid(false)}
+                              <p className="text-[10px] text-slate-400 text-center">
+                                Direct Google Pay redirect is omitted here because NPCI blocks unsigned browser links to merchant VPAs; use Save QR or Copy UPI ID above for GPay.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {/* Live Automatic Verification Status Bar */}
                 <div className="p-3 rounded-2xl bg-blue-50/80 border border-blue-200/80 space-y-2">
