@@ -360,8 +360,9 @@ export interface UPIQRPayCreateResponse {
   paymentId: string;
   amount: number;
   orderId: string;
-  qrCode: string; // Base64 data URI
+  qrCode: string; // Base64 data URI or QR image URL
   upiLink: string; // upi://pay?...
+  signedUpiLink?: string; // Verified NPCI-signed gateway URI when available
   payUrl?: string;
   expiresAt: string;
   status: string;

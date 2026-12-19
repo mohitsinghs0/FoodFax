@@ -114,6 +114,24 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
   const autoFeedbackPromptedRef = useRef<boolean>(false);
   const [isReadyTransitioning, setIsReadyTransitioning] = useState<boolean>(false);
   const prevStatusRef = useRef<OrderStatus | null>(null);
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  const scheduleTimeout = (fn: () => void, ms: number) => {
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      fn();
+    }, ms);
+    timersRef.current.add(id);
+    return id;
+  };
+
+  useEffect(() => {
+    const activeTimers = timersRef.current;
+    return () => {
+      activeTimers.forEach((id) => clearTimeout(id));
+      activeTimers.clear();
+    };
+  }, []);
 
   // Customer quick signals sent to stall
   const [customerSignals, setCustomerSignals] = useState<Array<{ text: string; time: string; from: 'customer' | 'stall' }>>([
@@ -154,7 +172,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
     setIsReadyTransitioning(true);
     notificationService.playReadyChime();
     announce(`Ding! Token ${order?.tokenNumber || ''} is ready for pickup!`, 'assertive', true);
-    setTimeout(() => {
+    scheduleTimeout(() => {
       setIsReadyTransitioning(false);
     }, 4500);
   };
@@ -163,25 +181,30 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
   useEffect(() => {
     if (!order) return;
     const prev = prevStatusRef.current;
+    prevStatusRef.current = order.orderStatus;
     if (prev === 'PREPARING' && order.orderStatus === 'READY') {
       setIsReadyTransitioning(true);
       const timer = setTimeout(() => setIsReadyTransitioning(false), 4500);
       return () => clearTimeout(timer);
     }
-    prevStatusRef.current = order.orderStatus;
   }, [order?.orderStatus]);
 
   useEffect(() => {
+    let isCancelled = false;
     let unsubscribe: (() => void) | undefined;
 
     const loadOrder = async () => {
       if (!orderId) {
-        setOrder(null);
-        setLoading(false);
+        if (!isCancelled) {
+          setOrder(null);
+          setLoading(false);
+        }
         return;
       }
       setLoading(true);
       const data = await orderService.getOrder(orderId);
+      if (isCancelled) return;
+
       if (!data) {
         setOrder(null);
         setLoading(false);
@@ -199,6 +222,8 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
 
       // Verify that the shop for this order still exists in the database
       const liveShop = await shopService.getShop(data.shopId);
+      if (isCancelled) return;
+
       if (!liveShop) {
         setOrder(null);
         setLoading(false);
@@ -215,6 +240,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
         
         // Fetch active shop orders to get the exact real queue ahead
         orderService.getShopOrders(data.shopId).then((shopOrders) => {
+          if (isCancelled) return;
           const activeAhead = shopOrders.filter(
             (o) =>
               o.id !== data.id &&
@@ -232,6 +258,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
             setCurrentServingToken(`#${Math.max(101, tokenNum - Math.max(1, activeAhead.length))}`);
           }
         }).catch(() => {
+          if (isCancelled) return;
           const diff = Math.max(0, tokenNum - 101);
           setQueueAheadCount(diff);
           setCurrentServingToken(diff === 0 ? `#${tokenNum}` : `#${Math.max(101, tokenNum - 1)}`);
@@ -244,7 +271,8 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
         const totalSecs = prepMins * 60;
         setSecondsRemaining(Math.max(30, totalSecs - elapsedSecs));
 
-        unsubscribe = orderRealtimeService.subscribeToOrder(orderId, (updatedOrder) => {
+        const subCleanup = orderRealtimeService.subscribeToOrder(orderId, (updatedOrder) => {
+          if (isCancelled) return;
           setOrder(updatedOrder);
 
           if (updatedOrder.orderStatus === 'READY') {
@@ -260,15 +288,22 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
             announce(`Token ${updatedOrder.tokenNumber} has been collected. Thank you!`, 'polite');
           }
         });
+
+        if (isCancelled) {
+          subCleanup();
+        } else {
+          unsubscribe = subCleanup;
+        }
       }
     };
 
     loadOrder();
 
     return () => {
+      isCancelled = true;
       if (unsubscribe) unsubscribe();
     };
-  }, [orderId, announce]);
+  }, [orderId, currentUser?.id, announce]);
 
   // Post-order feedback loop: automatically prompt rating modal when order is marked COMPLETED
   useEffect(() => {
@@ -282,9 +317,9 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
     }
   }, [order?.orderStatus, order?.rating]);
 
-  // Live countdown timer tick
+  // Live countdown timer tick (keyed on id + status to avoid restarting timer on every realtime poll)
   useEffect(() => {
-    if (!order || order.orderStatus === 'READY' || order.orderStatus === 'COMPLETED' || order.orderStatus === 'CANCELLED') {
+    if (!order?.id || order.orderStatus === 'READY' || order.orderStatus === 'COMPLETED' || order.orderStatus === 'CANCELLED') {
       return;
     }
 
@@ -298,7 +333,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [order]);
+  }, [order?.id, order?.orderStatus]);
 
   const advanceOrderStatus = async (nextStatus: OrderStatus) => {
     if (!order) return;
@@ -329,7 +364,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
     notificationService.playReadyChime();
     announce(text, 'assertive', true);
 
-    setTimeout(() => setIsSpeaking(false), 3000);
+    scheduleTimeout(() => setIsSpeaking(false), 3000);
   };
 
   const handleSendSignal = (presetText: string) => {
@@ -338,7 +373,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
     announce(`Message sent to stall: "${presetText}"`, 'polite');
 
     // Simulate stall chef automated acknowledgment
-    setTimeout(() => {
+    scheduleTimeout(() => {
       let replyText = 'Got it! Noted at the counter.';
       if (presetText.includes('chutney')) {
         replyText = 'Extra spicy garlic & mint chutney added to your parcel! 👍';
@@ -365,7 +400,7 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
       navigator.clipboard.writeText(shareText);
       setCopied(true);
       announce('Order token copied to clipboard', 'polite');
-      setTimeout(() => setCopied(false), 2000);
+      scheduleTimeout(() => setCopied(false), 2000);
     }
   };
 

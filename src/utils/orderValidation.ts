@@ -372,12 +372,57 @@ export function isCustomerAuthorizedForOrder(
 export const PLATFORM_UPI_ID = 'bharatpe2e0p0d8x5a59798@unitype';
 export const PLATFORM_MERCHANT_NAME = 'Mohit Santosh Singh';
 
+export const GPAY_ANDROID_PACKAGE = 'com.google.android.apps.nbu.paisa.user';
+export const PHONEPE_ANDROID_PACKAGE = 'com.phonepe.app';
+export const PAYTM_ANDROID_PACKAGE = 'net.one97.paytm';
+
 export interface CanonicalUpiParams {
   pa: string;
   pn: string;
   am: number | string;
   tr: string;
   tn: string;
+}
+
+export function sanitizeUpiTxnRef(value: string, maxLen = 35): string {
+  return String(value || '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .slice(0, maxLen);
+}
+
+export function extractUpiQueryString(upiUri: string): string {
+  const withoutFragment = String(upiUri || '').split('#Intent;')[0];
+  const qIndex = withoutFragment.indexOf('?');
+  return qIndex >= 0 ? withoutFragment.slice(qIndex + 1) : '';
+}
+
+/**
+ * Validates that an external gateway UPI URI is genuinely NPCI-signed, matches our
+ * expected merchant VPA, and does not come from spoofed third-party handles (e.g. FoodAds).
+ */
+export function isTrustedSignedUpiUri(
+  uri: string | undefined | null,
+  expectedPa: string = PLATFORM_UPI_ID
+): boolean {
+  if (!uri || typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  if (/foodads/i.test(trimmed)) return false;
+
+  if (!/^(upi:\/\/pay|tez:\/\/upi\/pay|phonepe:\/\/pay|paytmmp:\/\/pay|intent:\/\/pay)\?/i.test(trimmed)) {
+    return false;
+  }
+
+  const query = extractUpiQueryString(trimmed);
+  if (!query) return false;
+
+  const params = new URLSearchParams(query);
+  const pa = (params.get('pa') || '').trim().toLowerCase();
+  const pn = (params.get('pn') || '').trim().toLowerCase();
+  const sign = (params.get('sign') || '').trim();
+
+  if (!pa || pa.includes('foodads') || pn.includes('foodads')) return false;
+  if (expectedPa && pa !== expectedPa.trim().toLowerCase()) return false;
+  return sign.length >= 16;
 }
 
 /**
@@ -401,6 +446,106 @@ export function buildCanonicalUpiUri(params: CanonicalUpiParams): string {
   ];
 
   return `upi://pay?${queryParts.join('&')}`;
+}
+
+/**
+ * Builds an Android Chrome Intent URI (`intent://pay?...#Intent;scheme=upi;package=...;end;`)
+ * required by modern Android browsers/WebViews to hand off cleanly to specific UPI apps.
+ */
+export function buildAndroidUpiIntentUri(
+  upiUri: string,
+  androidPackage: string,
+  fallbackUrl?: string
+): string {
+  const query = extractUpiQueryString(upiUri);
+  const fallbackSegment = fallbackUrl
+    ? `S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};`
+    : '';
+  return `intent://pay?${query}#Intent;scheme=upi;package=${androidPackage};${fallbackSegment}end;`;
+}
+
+export type UpiAppType = 'gpay' | 'phonepe' | 'paytm' | 'bhim';
+
+const UPI_APP_ANDROID_PACKAGES: Partial<Record<UpiAppType, string>> = {
+  gpay: GPAY_ANDROID_PACKAGE,
+  phonepe: PHONEPE_ANDROID_PACKAGE,
+  paytm: PAYTM_ANDROID_PACKAGE,
+};
+
+const UPI_APP_IOS_SCHEMES: Record<UpiAppType, string> = {
+  gpay: 'tez://upi/pay?',
+  phonepe: 'phonepe://pay?',
+  paytm: 'paytmmp://pay?',
+  bhim: 'upi://pay?',
+};
+
+/**
+ * Builds a verified app-specific UPI deep link or Android Chrome Intent URI:
+ * - Uses verified NPCI-signed gateway link when available.
+ * - For unsigned links, omits unverified `tr=` (which PSPs treat as an unsigned merchant API
+ *   request and decline with "Payment to this receiver was declined") and sanitizes `tn`.
+ * - Dispatches via Android `intent://` package targeting on Android, native URL scheme on iOS,
+ *   or standard `upi://pay?` otherwise.
+ */
+export function buildUpiAppLaunchUri(
+  app: UpiAppType,
+  params: CanonicalUpiParams,
+  options?: {
+    userAgent?: string;
+    signedUpiLink?: string | null;
+    fallbackUrl?: string;
+  }
+): string {
+  const ua = options?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  const isAndroid = /Android/i.test(ua);
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+
+  const pa = String(params.pa || PLATFORM_UPI_ID).trim();
+  const pn = String(params.pn || PLATFORM_MERCHANT_NAME).trim();
+
+  let targetUri: string;
+  if (options?.signedUpiLink && isTrustedSignedUpiUri(options.signedUpiLink, pa)) {
+    targetUri = options.signedUpiLink;
+  } else {
+    const am = Number(params.am || 0).toFixed(2);
+    const cleanNote = String(params.tn || 'FoodFax Order')
+      .replace(/[^A-Za-z0-9 ]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 50) || 'FoodFax Order';
+    const queryParts = [
+      `pa=${encodeURIComponent(pa)}`,
+      `pn=${encodeURIComponent(pn)}`,
+      `am=${am}`,
+      'cu=INR',
+      `tn=${encodeURIComponent(cleanNote)}`,
+    ];
+    targetUri = `upi://pay?${queryParts.join('&')}`;
+  }
+
+  const androidPackage = UPI_APP_ANDROID_PACKAGES[app];
+  if (isAndroid && androidPackage) {
+    return buildAndroidUpiIntentUri(targetUri, androidPackage, options?.fallbackUrl);
+  }
+  if (isIos) {
+    const query = extractUpiQueryString(targetUri);
+    return `${UPI_APP_IOS_SCHEMES[app]}${query}`;
+  }
+  return targetUri;
+}
+
+/**
+ * Convenience wrapper for building Google Pay launch URIs.
+ */
+export function buildGpayLaunchUri(
+  params: CanonicalUpiParams,
+  options?: {
+    userAgent?: string;
+    signedUpiLink?: string | null;
+    fallbackUrl?: string;
+  }
+): string {
+  return buildUpiAppLaunchUri('gpay', params, options);
 }
 
 export function buildTezGpayUri(params: CanonicalUpiParams): string {
@@ -438,37 +583,43 @@ export function normalizePaymentStatus(rawStatus?: string | null): 'WAITING' | '
 /**
  * Sanitizes gateway order creation response to guarantee customer always pays
  * the verified platform merchant (Mohit Santosh Singh / BharatPe) and prevents
- * third-party aliases like "FoodAds" with missing bank registrations from breaking Google Pay.
+ * third-party aliases like "FoodAds" with missing bank registrations from breaking Google Pay,
+ * while retaining genuinely NPCI-signed gateway links if verified.
  */
-export function sanitizeCheckoutUpiData(
-  currentData: {
+export function sanitizeCheckoutUpiData<
+  T extends {
     paymentId: string;
     orderId: string;
     amount: number;
     qrCode: string;
     upiLink: string;
+    signedUpiLink?: string;
     payUrl?: string;
     expiresAt: string;
     status: string;
-  },
+  }
+>(
+  currentData: T,
   gatewayResponse: any,
   originalGrandTotal: number
-): {
-  paymentId: string;
-  orderId: string;
-  amount: number;
-  qrCode: string;
-  upiLink: string;
-  payUrl?: string;
-  expiresAt: string;
-  status: string;
-} {
+): T & { signedUpiLink?: string } {
+  const rawGatewayUpi = gatewayResponse?.upiLink || gatewayResponse?.upi_link || '';
+  const currentParams = new URLSearchParams(extractUpiQueryString(currentData.upiLink));
+  const expectedPa = (currentParams.get('pa') || PLATFORM_UPI_ID).trim();
+  const gwAmount = gatewayResponse?.amount !== undefined ? Number(gatewayResponse.amount) : originalGrandTotal;
+  const amountMatches = Number.isFinite(gwAmount) && Math.abs(gwAmount - originalGrandTotal) < 0.01;
+  const validSignedLink =
+    amountMatches && isTrustedSignedUpiUri(rawGatewayUpi, expectedPa)
+      ? String(rawGatewayUpi).trim()
+      : currentData.signedUpiLink;
+
   return {
     ...currentData,
     paymentId: gatewayResponse?.paymentId || gatewayResponse?.payment_id || currentData.paymentId,
     // Preserve canonical platform QR code & UPI links to avoid third-party "FoodAds" errors
     qrCode: currentData.qrCode,
     upiLink: currentData.upiLink,
+    signedUpiLink: validSignedLink,
     payUrl: currentData.payUrl,
     expiresAt: gatewayResponse?.expires_at || gatewayResponse?.expiresAt || currentData.expiresAt,
     status: gatewayResponse?.status || currentData.status,

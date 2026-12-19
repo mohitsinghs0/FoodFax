@@ -1,112 +1,43 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL ||
-  process.env.SUPABASE_URL ||
-  'http://127.0.0.1:8000';
-
-const ALLOWED_ORIGINS = [
-  'https://foodfax.in',
-  'https://www.foodfax.in',
-  'https://owner.foodfax.in',
-  'https://roxs.store',
-  'https://www.roxs.store',
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://localhost:5174',
-];
-
-function getCorsOrigin(req: IncomingMessage): string {
-  const origin = (req.headers.origin as string) || '';
-  if (ALLOWED_ORIGINS.includes(origin)) return origin;
-  if (/^https:\/\/(foodfax|roxs)[a-z0-9-]*\.vercel\.app$/.test(origin)) return origin;
-  return 'https://www.foodfax.in';
-}
-
-function getSupabaseServer() {
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    '';
-  return createClient(SUPABASE_URL, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
-function readBody(req: IncomingMessage & { body?: any }): Promise<any> {
-  if (req.body !== undefined && req.body !== null) {
-    if (typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return Promise.resolve(req.body);
-    try {
-      const str = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body);
-      return Promise.resolve(JSON.parse(str || '{}'));
-    } catch {
-      return Promise.resolve({});
-    }
-  }
-  return new Promise((resolve) => {
-    let raw = '';
-    req.on('data', (chunk) => {
-      raw += chunk;
-    });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(raw || '{}'));
-      } catch {
-        resolve({});
-      }
-    });
-    req.on('error', () => resolve({}));
-  });
-}
-
-function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
-  const origin = req ? getCorsOrigin(req) : 'https://www.foodfax.in';
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Credentials': 'true',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
-  });
-  res.end(JSON.stringify(data));
-}
+import {
+  getSupabaseServer,
+  handleCorsPreflight,
+  readJsonBody,
+  rejectIfDisallowedOrigin,
+  sendJson,
+} from '../_lib/apiSecurity.js';
 
 export default async function handler(req: IncomingMessage & { body?: any }, res: ServerResponse) {
-  const origin = getCorsOrigin(req);
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Credentials': 'true',
-    });
-    res.end();
+  if (handleCorsPreflight(req, res, 'POST, OPTIONS', 'Content-Type, Authorization')) return;
+  if (rejectIfDisallowedOrigin(req, res)) return;
+
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { success: false, message: 'Method not allowed. Use POST.' }, req);
     return;
   }
 
   try {
-    const body = await readBody(req);
+    const body = await readJsonBody(req);
     const { order, dbOrder } = body || {};
 
-    if (!order || !order.id || !dbOrder || !dbOrder.shop_id) {
+    const targetShopId = String(dbOrder?.shop_id || order?.shopId || '').trim();
+    const orderId = String(order?.id || dbOrder?.id || '').trim();
+
+    if (!order || !orderId || !targetShopId) {
       sendJson(res, 400, { success: false, message: 'Missing order payload or shop_id' }, req);
       return;
     }
 
     const supabase = getSupabaseServer();
 
-    // 1. Validate Shop: must be active and not closed
+    // 1. Validate Shop: must exist, be active, not suspended, and open
     const { data: shop, error: shopErr } = await supabase
       .from('shops')
-      .select('id, name, is_active, is_open')
-      .eq('id', dbOrder.shop_id)
+      .select('id, name, is_active, is_open, is_suspended')
+      .eq('id', targetShopId)
       .maybeSingle();
 
-    if (shopErr || !shop || !shop.is_active) {
+    if (shopErr || !shop || !shop.is_active || shop.is_suspended) {
       sendJson(res, 422, { success: false, message: 'Shop is inactive or does not exist.' }, req);
       return;
     }
@@ -116,17 +47,25 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       return;
     }
 
-    // 2. Security: Server-side Line Item Price Verification
+    // 2. Security: Server-side Line Item Price Verification (never trust client prices/totals)
     if (!order.items || !Array.isArray(order.items) || order.items.length === 0) {
       sendJson(res, 400, { success: false, message: 'Order must contain at least one item.' }, req);
       return;
     }
 
-    const itemIds = order.items.map((it: any) => it.menuItemId || it.id).filter(Boolean);
+    const itemIds = Array.from(
+      new Set(order.items.map((it: any) => String(it.menuItemId || it.id || '').trim()).filter(Boolean))
+    );
+
+    if (itemIds.length === 0) {
+      sendJson(res, 400, { success: false, message: 'Order items must reference valid menu item IDs.' }, req);
+      return;
+    }
+
     const { data: catalogItems, error: catalogErr } = await supabase
       .from('menu_items')
-      .select('id, name, price, is_available')
-      .eq('shop_id', dbOrder.shop_id)
+      .select('id, name, price, is_available, is_active, is_veg')
+      .eq('shop_id', targetShopId)
       .in('id', itemIds);
 
     if (catalogErr || !catalogItems || catalogItems.length === 0) {
@@ -134,16 +73,17 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       return;
     }
 
-    const catalogMap = new Map(catalogItems.map((c) => [c.id, c]));
+    const catalogMap = new Map(catalogItems.map((c: any) => [c.id, c]));
     let verifiedSubtotal = 0;
     const sanitizedOrderItems: any[] = [];
+    const nowIso = new Date().toISOString();
 
     for (let idx = 0; idx < order.items.length; idx++) {
       const it = order.items[idx];
-      const itemId = it.menuItemId || it.id;
+      const itemId = String(it.menuItemId || it.id || '').trim();
       const catalogItem = catalogMap.get(itemId);
 
-      if (!catalogItem) {
+      if (!catalogItem || catalogItem.is_active === false) {
         sendJson(res, 422, { success: false, message: `Item ${it.name || itemId} does not belong to this shop.` }, req);
         return;
       }
@@ -153,37 +93,88 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
         return;
       }
 
-      const qty = Math.max(1, Math.min(50, Math.floor(Number(it.quantity || 1))));
+      const rawQty = Number(it.quantity);
+      if (!Number.isFinite(rawQty) || rawQty < 1 || rawQty > 50) {
+        sendJson(res, 400, { success: false, message: `Invalid quantity for ${catalogItem.name}.` }, req);
+        return;
+      }
+
+      const qty = Math.floor(rawQty);
       const itemPrice = Number(catalogItem.price);
-      verifiedSubtotal += itemPrice * qty;
+      if (!Number.isFinite(itemPrice) || itemPrice < 0) {
+        sendJson(res, 422, { success: false, message: `Invalid catalog price for ${catalogItem.name}.` }, req);
+        return;
+      }
+
+      verifiedSubtotal = Math.round((verifiedSubtotal + itemPrice * qty) * 100) / 100;
 
       sanitizedOrderItems.push({
-        id: `${order.id}-item-${idx}`,
-        order_id: order.id,
+        id: `${orderId}-item-${idx}`,
+        order_id: orderId,
         menu_item_id: catalogItem.id,
         name: catalogItem.name,
         price: itemPrice,
         quantity: qty,
-        is_veg: it.isVeg ?? true,
-        created_at: order.createdAt || new Date().toISOString(),
+        is_veg: catalogItem.is_veg ?? it.isVeg ?? true,
+        created_at: nowIso,
       });
     }
 
     // 3. Generate atomic daily token number on server
-    const { data: tokenNumber } = await supabase.rpc('next_token', { p_shop_id: dbOrder.shop_id });
+    let resolvedToken: string | null = null;
+    try {
+      const { data: rpcDaily } = await supabase.rpc('generate_daily_shop_token', { p_shop_id: targetShopId });
+      if (typeof rpcDaily === 'number' && rpcDaily > 0) {
+        resolvedToken = `#${rpcDaily}`;
+      }
+    } catch {
+      // ignore and try next_token
+    }
 
-    // 4. Sanitize and finalize dbOrder payload
+    if (!resolvedToken) {
+      try {
+        const { data: nextTok } = await supabase.rpc('next_token', { p_shop_id: targetShopId });
+        if (nextTok) {
+          resolvedToken = String(nextTok).startsWith('#') ? String(nextTok) : `#${nextTok}`;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const tokenNumber = resolvedToken || String(dbOrder?.token_number || order.tokenNumber || '#101');
+    const paymentMethod =
+      order.paymentMethod === 'PAY_ONLINE' || dbOrder?.payment_method === 'PAY_ONLINE'
+        ? 'PAY_ONLINE'
+        : 'CASH_AT_COUNTER';
+    const orderType =
+      order.orderType === 'DINE_IN' || dbOrder?.order_type === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
+
+    // 4. Explicit schema whitelist (prevents mass-assignment & forged payment_status)
     const finalOrder = {
-      ...dbOrder,
-      id: order.id,
-      shop_id: dbOrder.shop_id,
-      shop_name: shop.name || dbOrder.shop_name,
-      token_number: tokenNumber || dbOrder.token_number || '#1',
-      subtotal: verifiedSubtotal,
-      total: verifiedSubtotal, // strictly verified
-      payment_status: 'PENDING', // NEVER trust client payment_status
+      id: orderId,
+      shop_id: targetShopId,
+      shop_name: shop.name || String(dbOrder?.shop_name || order.shopName || 'Food Stall'),
+      shop_image: dbOrder?.shop_image || order.shopImage || null,
+      shop_location: dbOrder?.shop_location || order.shopLocation || '',
+      customer_id: dbOrder?.customer_id || order.customerId || null,
+      customer_name: String(dbOrder?.customer_name || order.customerName || 'Customer').slice(0, 120),
+      customer_phone: String(dbOrder?.customer_phone || order.customerPhone || '').slice(0, 32),
+      token_number: tokenNumber,
+      order_type: orderType,
+      table_number: orderType === 'DINE_IN' ? String(dbOrder?.table_number || order.tableNumber || '').slice(0, 40) : null,
+      payment_method: paymentMethod,
+      payment_status: paymentMethod === 'PAY_ONLINE' ? 'PENDING' : 'COLLECT_ON_DELIVERY',
       order_status: 'PENDING',
-      updated_at: new Date().toISOString(),
+      subtotal: verifiedSubtotal,
+      total: verifiedSubtotal,
+      estimated_preparation_minutes: String(
+        dbOrder?.estimated_preparation_minutes || order.estimatedPreparationMinutes || '5-10'
+      ).slice(0, 20),
+      instructions: dbOrder?.instructions ? String(dbOrder.instructions).slice(0, 250) : null,
+      is_demo: false,
+      created_at: nowIso,
+      updated_at: nowIso,
     };
 
     // 5. Insert order (insert-only so anon fallback also passes RLS cleanly)
@@ -202,12 +193,17 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       }
     }
 
-    sendJson(res, 200, {
-      success: true,
-      orderId: order.id,
-      tokenNumber: finalOrder.token_number,
-      total: finalOrder.total,
-    }, req);
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        orderId,
+        tokenNumber: finalOrder.token_number,
+        total: finalOrder.total,
+      },
+      req
+    );
   } catch (err: any) {
     sendJson(res, 500, { success: false, message: err?.message || 'Internal server error' }, req);
   }

@@ -1,6 +1,7 @@
 import { BusinessNotification } from '../types';
 import { MOCK_NOTIFICATIONS } from '../data/mockData';
 import { firestoreSync } from './firestoreSyncService';
+import { isSupabaseConfigured } from '../supabase';
 
 const NOTIFICATIONS_STORAGE_KEY = 'foodflow_business_notifications';
 
@@ -33,7 +34,7 @@ export const notificationService = {
     } catch {
       // fallback
     }
-    return MOCK_NOTIFICATIONS;
+    return isSupabaseConfigured ? [] : MOCK_NOTIFICATIONS;
   },
 
   saveNotifications(notifs: BusinessNotification[]): void {

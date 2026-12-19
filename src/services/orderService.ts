@@ -8,7 +8,7 @@ import {
   validateOrderStateTransition,
   canCustomerCancelOrder 
 } from '../utils/orderValidation';
-import { isSupabaseConfigured } from '../supabase';
+import { isSupabaseConfigured, supabase } from '../supabase';
 
 const ORDERS_STORAGE_KEY = 'foodflow_customer_orders';
 const ORDER_LISTENERS_MAP = new Map<string, Set<(order: Order) => void>>();
@@ -488,11 +488,21 @@ export const orderService = {
     }
 
     // Server-side cancellation & refund request
-    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    if (isSupabaseConfigured && typeof window !== 'undefined' && typeof fetch === 'function') {
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            headers['Authorization'] = `Bearer ${session.access_token}`;
+          }
+        } catch {
+          // guest order cancellation relies on customerId/customerPhone
+        }
+
         fetch('/api/order/cancel', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             orderId,
             reason,
@@ -504,7 +514,9 @@ export const orderService = {
         }).catch((err) => {
           console.warn('[orderService] /api/order/cancel background warning:', err);
         });
-      } catch {}
+      } catch {
+        // ignore
+      }
     }
 
     // Trigger real-time notification for the specific shop owner
@@ -918,7 +930,7 @@ export const orderService = {
     let orderToUpdate: Order;
 
     if (index === -1) {
-      const mockOrder = INITIAL_ORDERS.find((o) => o.id === orderId);
+      const mockOrder = !isSupabaseConfigured ? INITIAL_ORDERS.find((o) => o.id === orderId) : undefined;
       if (mockOrder) {
         orderToUpdate = { ...mockOrder };
         orders.unshift(orderToUpdate);

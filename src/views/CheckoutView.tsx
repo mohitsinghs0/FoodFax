@@ -11,10 +11,9 @@ import {
   isBotDetected, 
   validatePriceAndSubtotal,
   buildCanonicalUpiUri,
-  buildTezGpayUri,
-  buildPhonePeUri,
-  buildPaytmUri,
+  buildUpiAppLaunchUri,
   sanitizeCheckoutUpiData,
+  UpiAppType,
   PLATFORM_UPI_ID as CANONICAL_UPI_ID,
   PLATFORM_MERCHANT_NAME as CANONICAL_MERCHANT_NAME,
 } from '../utils/orderValidation';
@@ -36,7 +35,9 @@ import {
   AlertTriangle,
   RefreshCw,
   X,
-  Check
+  Check,
+  Copy,
+  Download
 } from 'lucide-react';
 
 // FoodFax Central Platform Merchant Details (All stalls route here; owners collect payout from platform)
@@ -75,10 +76,25 @@ export const CheckoutView: React.FC = () => {
   // Bot Trap Honeypot & Actionable Retry State for Order Persistence
   const [botTrap, setBotTrap] = useState('');
   const [orderErrorDetail, setOrderErrorDetail] = useState<{ message: string; onRetry: () => void } | null>(null);
+  const [attemptedUpiApp, setAttemptedUpiApp] = useState<UpiAppType | null>(null);
+  const [showDeclineFallbackHelp, setShowDeclineFallbackHelp] = useState(false);
+  const [copiedField, setCopiedField] = useState<'upi' | 'amount' | null>(null);
+  const [qrHelperStatus, setQrHelperStatus] = useState<string | null>(null);
+  const [isSavingQr, setIsSavingQr] = useState(false);
 
-  const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isCommittingRef = useRef<boolean>(false);
   const cartItemsSnapshotRef = useRef<{ menuItem: any; quantity: number }[]>([]);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current);
+    };
+  }, []);
 
   // Guard: if unauthenticated, redirect to login with return to /checkout
   useEffect(() => {
@@ -112,47 +128,106 @@ export const CheckoutView: React.FC = () => {
     }
   }, [shopId]);
 
-  // Payment Countdown Timer & Automatic UPIQRPay Gateway Polling Listener
+  // 1. Dedicated 5-minute countdown timer (only resets when modal opens in WAITING state)
   useEffect(() => {
-    if (!isPaymentModalOpen || paymentStatus === 'PAID' || paymentStatus === 'REJECTED') {
-      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+    if (!isPaymentModalOpen || paymentStatus !== 'WAITING') {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
       return;
     }
 
-    if (paymentStatus === 'WAITING') {
-      setPaymentCountdown(300);
-      countdownTimerRef.current = setInterval(() => {
-        setPaymentCountdown((prev) => {
-          if (prev <= 1) {
-            clearInterval(countdownTimerRef.current as NodeJS.Timeout);
-            setPaymentStatus('EXPIRED');
-            return 0;
+    setPaymentCountdown(300);
+    countdownTimerRef.current = setInterval(() => {
+      setPaymentCountdown((prev) => {
+        if (prev <= 1) {
+          if (countdownTimerRef.current) {
+            clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
           }
-          return prev - 1;
-        });
-      }, 1000);
+          setPaymentStatus('EXPIRED');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+    };
+  }, [isPaymentModalOpen, paymentStatus]);
+
+  // 1B. Surface one-tap QR Gallery / UPI ID fallback when customer returns from GPay / UPI app
+  useEffect(() => {
+    if (!isPaymentModalOpen || paymentStatus !== 'WAITING' || !attemptedUpiApp) {
+      return;
+    }
+    const handleVisibilityReturn = () => {
+      if (document.visibilityState === 'visible') {
+        setShowDeclineFallbackHelp(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityReturn);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityReturn);
+    };
+  }, [isPaymentModalOpen, paymentStatus, attemptedUpiApp]);
+
+  // 2. Automatic UPIQRPay Gateway Polling (with backoff) & Realtime Webhook Subscription
+  useEffect(() => {
+    if (!isPaymentModalOpen || paymentStatus !== 'WAITING') {
+      return;
     }
 
-    // Automatically poll UPIQRPay Gateway every 2 seconds for bank confirmation
-    const pollInterval = setInterval(async () => {
-      if (upiData?.paymentId && paymentStatus === 'WAITING' && !isCommittingRef.current) {
-        try {
-          const res = await paymentService.checkPaymentStatus(upiData.paymentId, shopId || undefined);
-          const statusUpper = String(res?.data?.status || '').toUpperCase();
-          if (statusUpper === 'PAID' || statusUpper === 'SUCCESS') {
-            clearInterval(pollInterval);
-            await handleGatewayConfirmedPayment(res?.data?.utrNumber || upiData.paymentId);
-          } else if (statusUpper === 'EXPIRED' || statusUpper === 'CANCELLED') {
-            setPaymentStatus('EXPIRED');
-            clearInterval(pollInterval);
-          }
-        } catch {}
-      }
-    }, 2000);
+    let disposed = false;
+    let pollTimeout: ReturnType<typeof setTimeout> | null = null;
+    let consecutiveFailures = 0;
 
-    // Realtime subscription for webhook updates on public.payments / public.orders
+    const schedulePoll = (delayMs: number) => {
+      if (disposed) return;
+      if (pollTimeout) clearTimeout(pollTimeout);
+      pollTimeout = setTimeout(runPoll, delayMs);
+    };
+
+    const runPoll = async () => {
+      if (disposed || !upiData?.paymentId || isCommittingRef.current) {
+        schedulePoll(2500);
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        consecutiveFailures = Math.min(consecutiveFailures + 1, 4);
+        schedulePoll(Math.min(15000, 2000 * Math.pow(2, consecutiveFailures)));
+        return;
+      }
+      try {
+        const res = await paymentService.checkPaymentStatus(upiData.paymentId, shopId || undefined);
+        consecutiveFailures = 0;
+        const statusUpper = String(res?.data?.status || '').toUpperCase();
+        if (statusUpper === 'PAID' || statusUpper === 'SUCCESS') {
+          await handleGatewayConfirmedPayment(res?.data?.utrNumber || upiData.paymentId);
+          return;
+        }
+        if (statusUpper === 'EXPIRED' || statusUpper === 'CANCELLED') {
+          setPaymentStatus('EXPIRED');
+          return;
+        }
+        schedulePoll(2000);
+      } catch {
+        consecutiveFailures = Math.min(consecutiveFailures + 1, 4);
+        schedulePoll(Math.min(15000, 2000 * Math.pow(2, consecutiveFailures)));
+      }
+    };
+
+    if (upiData?.paymentId) {
+      schedulePoll(2000);
+    }
+
     let unsubscribeRealtime: (() => void) | undefined;
-    if (pendingOrderId && paymentStatus === 'WAITING') {
+    if (pendingOrderId) {
       unsubscribeRealtime = paymentService.subscribeToPaymentUpdates(
         pendingOrderId,
         async (newStatus, utr) => {
@@ -164,11 +239,11 @@ export const CheckoutView: React.FC = () => {
     }
 
     return () => {
-      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
-      clearInterval(pollInterval);
+      disposed = true;
+      if (pollTimeout) clearTimeout(pollTimeout);
       if (unsubscribeRealtime) unsubscribeRealtime();
     };
-  }, [isPaymentModalOpen, upiData?.paymentId, paymentStatus, pendingOrderId, shopId, navigate]);
+  }, [isPaymentModalOpen, upiData?.paymentId, paymentStatus, pendingOrderId, shopId]);
 
   if (isLoading && !currentUser) {
     return (
@@ -204,25 +279,25 @@ export const CheckoutView: React.FC = () => {
   // STRICT PRICING INTEGRITY: Never alter customer price with random paise (1.01, 1.02, 1.03, 1.04)
   const payableAmount = grandTotal;
 
+  const activeMerchantPa = (shopDetails?.enableDirectMerchant && shopDetails?.upiId)
+    ? shopDetails.upiId
+    : PLATFORM_UPI_ID;
+  const activeMerchantPn = (shopDetails?.enableDirectMerchant && shopDetails?.name)
+    ? shopDetails.name
+    : PLATFORM_MERCHANT_NAME;
+
   /**
-   * Builds app-specific deep links for Google Pay, PhonePe, Paytm, or generic UPI.
-   * Following Google Pay / NPCI official specs: includes merchant VPA (pa), payee name (pn),
-   * exact order payable amount formatted with 2 decimals (am), currency (cu=INR),
-   * transaction reference (tr) linked to the gateway order ID, and note (tn).
+   * Builds app-specific Android Chrome Intent / iOS / standard UPI launch links.
+   * Uses NPCI-signed gateway link if present, otherwise builds clean unsigned intent params
+   * (omitting unsigned `tr=` that triggers receiver-declined checks on merchant QR VPAs).
    */
-  const getUpiAppHref = (app: 'gpay' | 'phonepe' | 'paytm' | 'bhim'): string => {
+  const getUpiAppHref = (app: UpiAppType): string => {
     const txnRef = pendingOrderId || upiData?.orderId || `ord-${Date.now()}`;
     const txnNote = `FoodFax Order ${txnRef}`;
-    const merchantPa = (shopDetails?.enableDirectMerchant && shopDetails?.upiId)
-      ? shopDetails.upiId
-      : PLATFORM_UPI_ID;
-    const merchantPn = (shopDetails?.enableDirectMerchant && shopDetails?.name)
-      ? shopDetails.name
-      : PLATFORM_MERCHANT_NAME;
 
     const uriParams = {
-      pa: merchantPa,
-      pn: merchantPn,
+      pa: activeMerchantPa,
+      pn: activeMerchantPn,
       am: grandTotal || 0,
       tr: txnRef,
       tn: txnNote,
@@ -231,14 +306,140 @@ export const CheckoutView: React.FC = () => {
     const isMobile =
       typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-    if (!isMobile && upiData?.payUrl && upiData.payUrl !== '#') {
+    if (!isMobile && upiData?.payUrl && /^https?:/i.test(upiData.payUrl)) {
       return upiData.payUrl;
     }
 
-    if (app === 'gpay') return buildTezGpayUri(uriParams);
-    if (app === 'phonepe') return buildPhonePeUri(uriParams);
-    if (app === 'paytm') return buildPaytmUri(uriParams);
-    return buildCanonicalUpiUri(uriParams);
+    return buildUpiAppLaunchUri(app, uriParams, {
+      signedUpiLink: upiData?.signedUpiLink,
+    });
+  };
+
+  const handleUpiAppClick = (app: UpiAppType) => {
+    setAttemptedUpiApp(app);
+    setQrHelperStatus(null);
+  };
+
+  const handleCopyText = async (text: string, field: 'upi' | 'amount') => {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const el = document.createElement('textarea');
+        el.value = text;
+        el.setAttribute('readonly', '');
+        el.style.position = 'fixed';
+        el.style.left = '-9999px';
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+      }
+      setCopiedField(field);
+      setQrHelperStatus(
+        field === 'upi'
+          ? `Copied UPI ID (${text}). In Google Pay tap "Pay UPI ID or number" → paste & pay ₹${(payableAmount || 0).toFixed(2)}.`
+          : `Copied amount ₹${text}.`
+      );
+      if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current);
+      copyFeedbackTimerRef.current = setTimeout(() => setCopiedField(null), 3000);
+    } catch {
+      setQrHelperStatus(`Copy UPI ID manually: ${text}`);
+    }
+  };
+
+  const handleSaveQrForGpay = async () => {
+    if (!activeQrCodeUrl || isSavingQr) return;
+    setIsSavingQr(true);
+    setQrHelperStatus(null);
+
+    const amountText = (payableAmount || 0).toFixed(2);
+    const fileName = `FoodFax-UPI-QR-Rs${amountText}.png`;
+
+    const buildFramedQrBlob = async (rawBlob: Blob): Promise<Blob> => {
+      const objectUrl = URL.createObjectURL(rawBlob);
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error('QR image decode failed'));
+          image.src = objectUrl;
+        });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = 440;
+        canvas.height = 520;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return rawBlob;
+
+        // Clean white background + generous quiet zone for GPay's gallery QR scanner
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('FoodFax • Scan in Google Pay', 220, 42);
+
+        ctx.drawImage(img, 60, 62, 320, 320);
+
+        ctx.fillStyle = '#047857';
+        ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+        ctx.fillText(`Pay ₹${amountText}`, 220, 422);
+
+        ctx.fillStyle = '#334155';
+        ctx.font = '600 15px system-ui, -apple-system, sans-serif';
+        ctx.fillText(activeMerchantPn, 220, 452);
+
+        ctx.fillStyle = '#64748B';
+        ctx.font = '13px monospace';
+        ctx.fillText(activeMerchantPa, 220, 480);
+
+        return await new Promise<Blob>((resolve) => {
+          canvas.toBlob((out) => resolve(out || rawBlob), 'image/png');
+        });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    try {
+      const response = await fetch(activeQrCodeUrl, { mode: 'cors' });
+      if (!response.ok) throw new Error('QR fetch failed');
+      const rawBlob = await response.blob();
+      const finalBlob = await buildFramedQrBlob(rawBlob).catch(() => rawBlob);
+
+      const isIos =
+        typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      const qrFile = new File([finalBlob], fileName, { type: 'image/png' });
+
+      if (isIos && typeof navigator !== 'undefined' && navigator.canShare?.({ files: [qrFile] })) {
+        await navigator.share({
+          files: [qrFile],
+          title: `FoodFax UPI QR ₹${amountText}`,
+          text: 'Save image and upload from gallery inside Google Pay → Scan any QR',
+        });
+        setQrHelperStatus('Tap "Save Image", then open Google Pay → Scan any QR → Upload from gallery.');
+        return;
+      }
+
+      const downloadUrl = URL.createObjectURL(finalBlob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 4000);
+      setQrHelperStatus('QR saved! Open Google Pay → tap "Scan any QR" → "Upload from gallery".');
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        window.open(activeQrCodeUrl, '_blank', 'noopener,noreferrer');
+        setQrHelperStatus('QR opened in new tab — take a screenshot and upload it inside Google Pay → Scan any QR.');
+      }
+    } finally {
+      setIsSavingQr(false);
+    }
   };
 
   const validateOrderInputs = () => {
@@ -366,18 +567,23 @@ export const CheckoutView: React.FC = () => {
     isCommittingRef.current = false;
     setPaymentStatus('WAITING');
     setPaymentUtr(null);
+    setAttemptedUpiApp(null);
+    setShowDeclineFallbackHelp(false);
+    setQrHelperStatus(null);
+    setCopiedField(null);
     setErrorMessage(null);
 
     // 2. Central Platform Merchant Policy: Mohit Santosh Singh (BharatPe UPI ID)
-    const targetUpiId = (shopDetails?.enableDirectMerchant && shopDetails?.upiId)
-      ? shopDetails.upiId
-      : PLATFORM_UPI_ID;
-    const targetShopName = (shopDetails?.enableDirectMerchant && shopDetails?.name)
-      ? shopDetails.name
-      : PLATFORM_MERCHANT_NAME;
+    const targetUpiId = activeMerchantPa;
+    const targetShopName = activeMerchantPn;
     const orderNote = `FoodFax Order ${tempTxnRef}`;
-    const formattedAmount = (grandTotal || 0).toFixed(2);
-    const instantUpiLink = `upi://pay?pa=${encodeURIComponent(targetUpiId)}&pn=${encodeURIComponent(targetShopName)}&am=${formattedAmount}&cu=INR&tn=${encodeURIComponent(orderNote)}&tr=${encodeURIComponent(tempTxnRef)}`;
+    const instantUpiLink = buildCanonicalUpiUri({
+      pa: targetUpiId,
+      pn: targetShopName,
+      am: grandTotal || 0,
+      tr: tempTxnRef,
+      tn: orderNote,
+    });
     const instantQrCode = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=${encodeURIComponent(instantUpiLink)}`;
 
     // 3. Open modal INSTANTLY (0ms delay) with exact order amount
@@ -465,7 +671,8 @@ export const CheckoutView: React.FC = () => {
 
       recordPlacedOrder(newOrder.id);
 
-      setTimeout(() => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = setTimeout(() => {
         setIsPaymentModalOpen(false);
         navigate(`/order/${newOrder.id}`);
       }, 1400);
@@ -987,71 +1194,120 @@ export const CheckoutView: React.FC = () => {
                   </div>
                 )}
 
+                {showDeclineFallbackHelp && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 space-y-2 animate-in fade-in duration-200">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-xs font-black text-amber-950">
+                          App showed &ldquo;Payment to this receiver was declined&rdquo;?
+                        </p>
+                        <p className="text-[11px] text-amber-900 mt-0.5 leading-snug">
+                          NPCI security blocks some direct browser redirects on merchant QR VPAs. Use QR Gallery Scan or UPI ID below — it works 100%:
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveQrForGpay}
+                        disabled={isSavingQr}
+                        className="py-2 px-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{isSavingQr ? 'Saving QR...' : 'Save QR for GPay'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(activeMerchantPa, 'upi')}
+                        className="py-2 px-2.5 rounded-xl bg-white hover:bg-amber-100/60 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === 'upi' ? 'UPI ID Copied!' : 'Copy UPI ID'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Direct 1-Tap UPI Apps Grid (GPay, PhonePe, Paytm, BHIM) */}
                 <div className="space-y-2">
                   <span className="block text-[11px] font-extrabold text-slate-700 uppercase tracking-wider">
                     Pay ₹{payableAmount} Directly with UPI App
                   </span>
                   <div className="grid grid-cols-2 gap-2">
-                    <a
-                      href={getUpiAppHref('gpay')}
-                      target={upiData?.payUrl && typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? '_blank' : undefined}
-                      rel="noreferrer"
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                    >
-                      <div className="w-7 h-7 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                        G
-                      </div>
-                      <div className="min-w-0">
-                        <span className="block text-xs font-black text-slate-900 truncate">Google Pay</span>
-                        <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                      </div>
-                    </a>
+                    {(() => {
+                      const gpayHref = getUpiAppHref('gpay');
+                      const phonePeHref = getUpiAppHref('phonepe');
+                      const paytmHref = getUpiAppHref('paytm');
+                      const bhimHref = getUpiAppHref('bhim');
+                      return (
+                        <>
+                          <a
+                            href={gpayHref}
+                            target={/^https?:/i.test(gpayHref) ? '_blank' : undefined}
+                            rel="noreferrer"
+                            onClick={() => handleUpiAppClick('gpay')}
+                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-blue-500 hover:bg-blue-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                              G
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-xs font-black text-slate-900 truncate">Google Pay</span>
+                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
+                            </div>
+                          </a>
 
-                    <a
-                      href={getUpiAppHref('phonepe')}
-                      target={upiData?.payUrl && typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? '_blank' : undefined}
-                      rel="noreferrer"
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-purple-500 hover:bg-purple-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                    >
-                      <div className="w-7 h-7 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                        Pe
-                      </div>
-                      <div className="min-w-0">
-                        <span className="block text-xs font-black text-slate-900 truncate">PhonePe</span>
-                        <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                      </div>
-                    </a>
+                          <a
+                            href={phonePeHref}
+                            target={/^https?:/i.test(phonePeHref) ? '_blank' : undefined}
+                            rel="noreferrer"
+                            onClick={() => handleUpiAppClick('phonepe')}
+                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-purple-500 hover:bg-purple-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                              Pe
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-xs font-black text-slate-900 truncate">PhonePe</span>
+                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
+                            </div>
+                          </a>
 
-                    <a
-                      href={getUpiAppHref('paytm')}
-                      target={upiData?.payUrl && typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? '_blank' : undefined}
-                      rel="noreferrer"
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-sky-500 hover:bg-sky-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                    >
-                      <div className="w-7 h-7 rounded-lg bg-sky-500 text-white font-black text-[10px] flex items-center justify-center shrink-0">
-                        Paytm
-                      </div>
-                      <div className="min-w-0">
-                        <span className="block text-xs font-black text-slate-900 truncate">Paytm UPI</span>
-                        <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                      </div>
-                    </a>
+                          <a
+                            href={paytmHref}
+                            target={/^https?:/i.test(paytmHref) ? '_blank' : undefined}
+                            rel="noreferrer"
+                            onClick={() => handleUpiAppClick('paytm')}
+                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-sky-500 hover:bg-sky-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-sky-500 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                              Paytm
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-xs font-black text-slate-900 truncate">Paytm UPI</span>
+                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
+                            </div>
+                          </a>
 
-                    <a
-                      href={getUpiAppHref('bhim')}
-                      target={upiData?.payUrl && typeof navigator !== 'undefined' && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? '_blank' : undefined}
-                      rel="noreferrer"
-                      className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 bg-white transition-all shadow-2xs cursor-pointer"
-                    >
-                      <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
-                        UPI
-                      </div>
-                      <div className="min-w-0">
-                        <span className="block text-xs font-black text-slate-900 truncate">Any UPI App</span>
-                        <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
-                      </div>
-                    </a>
+                          <a
+                            href={bhimHref}
+                            target={/^https?:/i.test(bhimHref) ? '_blank' : undefined}
+                            rel="noreferrer"
+                            onClick={() => handleUpiAppClick('bhim')}
+                            className="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 bg-white transition-all shadow-2xs cursor-pointer"
+                          >
+                            <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                              UPI
+                            </div>
+                            <div className="min-w-0">
+                              <span className="block text-xs font-black text-slate-900 truncate">Any UPI App</span>
+                              <span className="block text-[9px] text-slate-500">Pay ₹{payableAmount} • Auto-Verify</span>
+                            </div>
+                          </a>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1068,6 +1324,44 @@ export const CheckoutView: React.FC = () => {
                       <p className="text-[10px] text-slate-400">
                         Amount ₹{payableAmount} is pre-filled • Auto-detects payment in 2–3 seconds
                       </p>
+                    </div>
+
+                    {/* Same-Device Mobile Helpers: Save QR for GPay Gallery Upload OR Copy UPI ID */}
+                    <div className="w-full mt-3 pt-2.5 border-t border-slate-200/80 space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveQrForGpay}
+                          disabled={isSavingQr}
+                          className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{isSavingQr ? 'Saving...' : 'Save QR for GPay'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(activeMerchantPa, 'upi')}
+                          className="py-2 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          {copiedField === 'upi' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedField === 'upi' ? 'Copied UPI ID!' : 'Copy UPI ID'}</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
+                        <span className="font-mono truncate">{activeMerchantPa}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText((payableAmount || 0).toFixed(2), 'amount')}
+                          className="text-blue-600 font-bold hover:underline shrink-0 ml-2 cursor-pointer"
+                        >
+                          {copiedField === 'amount' ? 'Copied!' : `Copy ₹${(payableAmount || 0).toFixed(2)}`}
+                        </button>
+                      </div>
+                      {qrHelperStatus && (
+                        <p className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-2 leading-snug">
+                          {qrHelperStatus}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}

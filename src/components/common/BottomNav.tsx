@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter } from '../../context/RouterContext';
 import { useAuth } from '../../context/AuthContext';
-import { orderService } from '../../services/orderService';
+import { orderRealtimeService } from '../../services/orderRealtimeService';
 import { 
   Home, 
   Tag, 
@@ -26,28 +26,24 @@ export const BottomNav: React.FC<BottomNavProps> = ({ onOpenQRScanner }) => {
     }
   });
 
-  // Check active orders for the live notification dot
+  // Subscribe to shared customer orders stream (deduplicated with ActiveOrderBanner)
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser?.id) {
       setHasActiveOrder(false);
       return;
     }
 
-    const checkActiveOrders = async () => {
-      const orders = await orderService.getCustomerOrders(currentUser?.id);
+    return orderRealtimeService.subscribeToCustomer(currentUser.id, (orders) => {
       const active = orders.some(
         (o) =>
-          o.orderStatus === 'PENDING' ||
-          o.orderStatus === 'ACCEPTED' ||
-          o.orderStatus === 'PREPARING' ||
-          o.orderStatus === 'READY'
+          (o.paymentStatus === 'PAID' || o.paymentMethod === 'CASH_AT_COUNTER') &&
+          (o.orderStatus === 'PENDING' ||
+            o.orderStatus === 'ACCEPTED' ||
+            o.orderStatus === 'PREPARING' ||
+            o.orderStatus === 'READY')
       );
       setHasActiveOrder(active);
-    };
-
-    checkActiveOrders();
-    const interval = setInterval(checkActiveOrders, 5000);
-    return () => clearInterval(interval);
+    });
   }, [currentUser?.id]);
 
   // Sync veg mode from custom events (if toggled on HomeView)

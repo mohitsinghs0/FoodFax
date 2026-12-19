@@ -1,8 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from '../../context/RouterContext';
 import { useAuth } from '../../context/AuthContext';
 import { useAccessibility } from '../../context/AccessibilityContext';
-import { orderService } from '../../services/orderService';
 import { orderRealtimeService } from '../../services/orderRealtimeService';
 import { notificationService } from '../../services/notificationService';
 import { Order } from '../../types';
@@ -13,73 +12,60 @@ import {
   Volume2
 } from 'lucide-react';
 
+const isConfirmedActiveOrder = (o: Order): boolean =>
+  (o.paymentStatus === 'PAID' || o.paymentMethod === 'CASH_AT_COUNTER') &&
+  (o.orderStatus === 'PENDING' ||
+    o.orderStatus === 'ACCEPTED' ||
+    o.orderStatus === 'PREPARING' ||
+    o.orderStatus === 'READY');
+
 export const ActiveOrderBanner: React.FC = () => {
   const { route, navigate } = useRouter();
   const { currentUser } = useAuth();
   const { highContrast, announce } = useAccessibility();
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [minimized, setMinimized] = useState(false);
+  const announcedReadyOrderIdRef = useRef<string | null>(null);
 
   // If user is currently looking at the tracker view for THIS order, hide the banner
   const isCurrentlyTrackingThisOrder = 
     route.name === 'order-tracker' && 
     route.params.orderId === activeOrder?.id;
 
+  // Shared customer order discovery (eliminates redundant polling + channel leaks)
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser?.id) {
       setActiveOrder(null);
       return;
     }
 
-    let unsub: (() => void) | undefined;
+    return orderRealtimeService.subscribeToCustomer(currentUser.id, (orders) => {
+      const active = orders.find(isConfirmedActiveOrder) || null;
+      setActiveOrder(active);
+    });
+  }, [currentUser?.id]);
 
-    const fetchActive = async () => {
-      const orders = await orderService.getCustomerOrders(currentUser?.id);
-      const active = orders.find(
-        (o) =>
-          // Only show banner for confirmed orders (paid online OR cash at counter)
-          (o.paymentStatus === 'PAID' || o.paymentMethod === 'CASH_AT_COUNTER') &&
-          (o.orderStatus === 'PENDING' ||
-           o.orderStatus === 'ACCEPTED' ||
-           o.orderStatus === 'PREPARING' ||
-           o.orderStatus === 'READY')
-      );
+  // Dedicated single-order live status tracker for the active order ID
+  const activeOrderId = activeOrder?.id;
+  useEffect(() => {
+    if (!activeOrderId) return;
 
-      if (active) {
-        setActiveOrder(active);
-        unsub = orderRealtimeService.subscribeToOrder(active.id, (updated) => {
-          if (
-            (updated.paymentStatus === 'PAID' || updated.paymentMethod === 'CASH_AT_COUNTER') &&
-            (updated.orderStatus === 'PENDING' ||
-             updated.orderStatus === 'ACCEPTED' ||
-             updated.orderStatus === 'PREPARING' ||
-             updated.orderStatus === 'READY')
-          ) {
-            setActiveOrder(updated);
-            if (updated.orderStatus === 'READY') {
-              announce(
-                `Attention: Your token ${updated.tokenNumber} is ready for pickup at ${updated.shopName}!`,
-                'assertive',
-                true
-              );
-            }
-          } else {
-            setActiveOrder(null);
-          }
-        });
+    return orderRealtimeService.subscribeToOrder(activeOrderId, (updated) => {
+      if (isConfirmedActiveOrder(updated)) {
+        setActiveOrder(updated);
+        if (updated.orderStatus === 'READY' && announcedReadyOrderIdRef.current !== updated.id) {
+          announcedReadyOrderIdRef.current = updated.id;
+          announce(
+            `Attention: Your token ${updated.tokenNumber} is ready for pickup at ${updated.shopName}!`,
+            'assertive',
+            true
+          );
+        }
       } else {
         setActiveOrder(null);
       }
-    };
-
-    fetchActive();
-    const interval = setInterval(fetchActive, 6000);
-
-    return () => {
-      if (unsub) unsub();
-      clearInterval(interval);
-    };
-  }, [currentUser?.id, announce]);
+    });
+  }, [activeOrderId, announce]);
 
   if (isCurrentlyTrackingThisOrder || !activeOrder) {
     return null;

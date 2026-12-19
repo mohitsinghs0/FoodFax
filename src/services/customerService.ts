@@ -1,5 +1,6 @@
 import { UserProfile } from '../types';
 import { supabase, isSupabaseConfigured } from '../supabase';
+import { SAFE_CUSTOMER_COLUMNS, SAFE_USER_COLUMNS } from './auth/sessionAuth';
 
 const PROFILE_KEY = 'foodflow_user_profile';
 
@@ -18,41 +19,43 @@ export const customerService = {
         }
 
         if (targetId) {
-          // Check dedicated customers table first
+          // Check dedicated customers table first (never select('*') because password columns are revoked)
           const { data: cust, error: custErr } = await supabase
             .from('customers')
-            .select('*')
+            .select(SAFE_CUSTOMER_COLUMNS)
             .eq('id', targetId)
             .maybeSingle();
 
-          if (!custErr && cust) {
+          const c = cust as any;
+          if (!custErr && c) {
             const profile: UserProfile = {
-              id: cust.id,
-              name: cust.full_name,
-              phone: cust.phone,
-              email: cust.email || '',
-              savedShopIds: cust.saved_shop_ids || [],
-              preferredLocation: cust.preferred_location || cust.area || 'Mumbai',
+              id: c.id,
+              name: c.full_name,
+              phone: c.phone,
+              email: c.email || '',
+              savedShopIds: c.saved_shop_ids || [],
+              preferredLocation: c.preferred_location || c.area || 'Mumbai',
             };
             localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
             return profile;
           }
 
-          // Check users table as fallback
+          // Check users table as fallback (never select('*') because password columns are revoked)
           const { data: u, error: userErr } = await supabase
             .from('users')
-            .select('*')
+            .select(SAFE_USER_COLUMNS)
             .eq('id', targetId)
             .maybeSingle();
 
-          if (!userErr && u) {
+          const userRow = u as any;
+          if (!userErr && userRow) {
             const profile: UserProfile = {
-              id: u.id,
-              name: u.full_name || 'Customer',
-              phone: u.phone || '',
-              email: u.email || '',
+              id: userRow.id,
+              name: userRow.full_name || 'Customer',
+              phone: userRow.phone || '',
+              email: userRow.email || '',
               savedShopIds: [],
-              preferredLocation: u.area || 'Mumbai',
+              preferredLocation: userRow.area || 'Mumbai',
             };
             localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
             return profile;

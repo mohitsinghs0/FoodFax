@@ -1,74 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL ||
-  process.env.SUPABASE_URL ||
-  'http://127.0.0.1:8000';
-const PLATFORM_UPIQRPAY_API_KEY =
-  process.env.UPIQRPAY_API_KEY ||
-  process.env.VITE_UPIQRPAY_API_KEY ||
-  'e8b41962-f509-4f57-9663-33ffd33e47a1';
-const UPIQRPAY_BASE_URL = 'https://upiqrpay.in/api/v1';
-
-function getSupabaseServer() {
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzkyNTE3Njk3LCJleHAiOjE5NTAxOTc2OTd9.m-Kkdq0uf2fr0365ulaLFOW-kWdXO35kaZnJSV_oCwo';
-  return createClient(SUPABASE_URL, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
-const ALLOWED_ORIGINS = [
-  'https://foodfax.in',
-  'https://www.foodfax.in',
-  'https://owner.foodfax.in',
-  'https://roxs.store',
-  'https://www.roxs.store',
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'http://localhost:5174',
-];
-
-function getCorsOrigin(req: IncomingMessage): string {
-  const origin = (req.headers.origin as string) || '';
-  if (ALLOWED_ORIGINS.includes(origin)) return origin;
-  if (/^https:\/\/(foodfax|roxs)[a-z0-9-]*\.vercel\.app$/.test(origin)) return origin;
-  return 'https://www.foodfax.in';
-}
-
-function sendJson(res: ServerResponse, statusCode: number, data: any, req?: IncomingMessage) {
-  const origin = req ? getCorsOrigin(req) : 'https://www.foodfax.in';
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Upiqrpay-Signature',
-    'Access-Control-Allow-Credentials': 'true',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
-  });
-  res.end(JSON.stringify(data));
-}
+import {
+  getPlatformUpiQrPayApiKey,
+  getSupabaseServer,
+  handleCorsPreflight,
+  rejectIfDisallowedOrigin,
+  sendJson,
+  UPIQRPAY_BASE_URL,
+} from '../_lib/apiSecurity.js';
 
 export default async function handler(
   req: IncomingMessage & { query?: Record<string, any> },
   res: ServerResponse
 ) {
-  const origin = getCorsOrigin(req);
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Upiqrpay-Signature',
-      'Access-Control-Allow-Credentials': 'true',
-    });
-    res.end();
-    return;
-  }
+  if (handleCorsPreflight(req, res)) return;
+  if (rejectIfDisallowedOrigin(req, res)) return;
 
   try {
     const parsedUrl = new URL(req.url || '/api/payment/status', 'http://localhost');
@@ -89,7 +34,7 @@ export default async function handler(
       parsedUrl.searchParams.get('shopId');
 
     if (!paymentId) {
-      sendJson(res, 400, { success: false, message: 'Missing payment_id' });
+      sendJson(res, 400, { success: false, message: 'Missing payment_id' }, req);
       return;
     }
 
@@ -100,23 +45,30 @@ export default async function handler(
     try {
       const { data } = await supabase
         .from('orders')
-        .select('*')
+        .select('id, payment_status, utr_number, updated_at')
         .eq('id', paymentId)
         .maybeSingle();
       orderRecord = data;
-    } catch {}
+    } catch {
+      // ignore
+    }
 
     if (orderRecord && orderRecord.payment_status === 'PAID') {
-      sendJson(res, 200, {
-        success: true,
-        data: {
-          payment_id: paymentId,
-          order_id: orderRecord.id,
-          status: 'PAID',
-          utr_number: orderRecord.utr_number || orderRecord.id,
-          paid_at: orderRecord.updated_at,
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          data: {
+            payment_id: paymentId,
+            order_id: orderRecord.id,
+            status: 'PAID',
+            utr_number: orderRecord.utr_number || orderRecord.id,
+            paid_at: orderRecord.updated_at,
+          },
         },
-      });
+        req
+      );
       return;
     }
 
@@ -125,27 +77,34 @@ export default async function handler(
     try {
       const { data } = await supabase
         .from('payments')
-        .select('*')
+        .select('id, order_id, shop_id, payment_status, transaction_id, paid_at')
         .or(`id.eq.pay-${paymentId},order_id.eq.${paymentId},transaction_id.eq.${paymentId}`)
         .maybeSingle();
       paymentRecord = data;
-    } catch {}
+    } catch {
+      // ignore
+    }
 
     if (paymentRecord && paymentRecord.payment_status === 'PAID') {
-      sendJson(res, 200, {
-        success: true,
-        data: {
-          payment_id: paymentId,
-          order_id: paymentRecord.order_id,
-          status: 'PAID',
-          utr_number: paymentRecord.transaction_id || paymentId,
-          paid_at: paymentRecord.paid_at,
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          data: {
+            payment_id: paymentId,
+            order_id: paymentRecord.order_id,
+            status: 'PAID',
+            utr_number: paymentRecord.transaction_id || paymentId,
+            paid_at: paymentRecord.paid_at,
+          },
         },
-      });
+        req
+      );
       return;
     }
 
-    let shopApiKey = PLATFORM_UPIQRPAY_API_KEY;
+    let shopApiKey = getPlatformUpiQrPayApiKey();
     const targetShopId = queryShopId || paymentRecord?.shop_id;
     if (targetShopId) {
       try {
@@ -157,10 +116,28 @@ export default async function handler(
         if (shopData?.upiqrpay_api_key) {
           shopApiKey = shopData.upiqrpay_api_key.trim();
         }
-      } catch {}
+      } catch {
+        // ignore
+      }
     }
 
-    const upiRes = await fetch(`${UPIQRPAY_BASE_URL}/order/status/${paymentId}`, {
+    if (!shopApiKey) {
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          data: {
+            payment_id: paymentId,
+            status: paymentRecord?.payment_status || 'PENDING',
+          },
+        },
+        req
+      );
+      return;
+    }
+
+    const upiRes = await fetch(`${UPIQRPAY_BASE_URL}/order/status/${encodeURIComponent(String(paymentId))}`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${shopApiKey}`,
@@ -182,69 +159,103 @@ export default async function handler(
       if (isPaid) {
         const orderId = upiData.data.order_id || paymentRecord?.order_id;
         if (orderId) {
+          const { data: orderToVerify } = await supabase
+            .from('orders')
+            .select('id, total, payment_status')
+            .eq('id', orderId)
+            .maybeSingle();
+
+          const verifiedPaidAmount = Number(upiData.data.amount || 0);
+          const expectedTotal = Number(orderToVerify?.total || 0);
+
+          if (orderToVerify && verifiedPaidAmount > 0 && verifiedPaidAmount < expectedTotal) {
+            console.error(
+              `[Payment Security] Underpayment rejected during status check for ${orderId}: received ₹${verifiedPaidAmount}, expected ₹${expectedTotal}`
+            );
+            sendJson(
+              res,
+              400,
+              {
+                success: false,
+                code: 'UNDERPAYMENT',
+                message: `Underpayment rejected: received ₹${verifiedPaidAmount}, expected ₹${expectedTotal}`,
+                data: {
+                  payment_id: paymentId,
+                  order_id: orderId,
+                  status: 'FAILED',
+                },
+              },
+              req
+            );
+            return;
+          }
+
           try {
-            // SECURITY: Verify paid amount matches order total before updating to PAID
-            const { data: orderToVerify } = await supabase
+            const nowIso = new Date().toISOString();
+            await supabase
+              .from('payments')
+              .update({
+                payment_status: 'PAID',
+                transaction_id: verifiedUtr,
+                paid_at: upiData.data.paid_at || nowIso,
+                updated_at: nowIso,
+              })
+              .eq('order_id', orderId);
+
+            await supabase
               .from('orders')
-              .select('id, total, payment_status')
-              .eq('id', orderId)
-              .maybeSingle();
-
-            const verifiedPaidAmount = Number(upiData.data.amount || 0);
-            const expectedTotal = Number(orderToVerify?.total || 0);
-
-            if (orderToVerify && verifiedPaidAmount > 0 && verifiedPaidAmount < expectedTotal) {
-              console.error(`[Payment Security] Underpayment rejected during status check for ${orderId}: received ₹${verifiedPaidAmount}, expected ₹${expectedTotal}`);
-            } else {
-              await supabase
-                .from('payments')
-                .update({
-                  payment_status: 'PAID',
-                  transaction_id: verifiedUtr,
-                  paid_at: upiData.data.paid_at || new Date().toISOString(),
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('order_id', orderId);
-
-              await supabase
-                .from('orders')
-                .update({
-                  payment_status: 'PAID',
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('id', orderId);
-            }
+              .update({
+                payment_status: 'PAID',
+                utr_number: verifiedUtr,
+                updated_at: nowIso,
+              })
+              .eq('id', orderId);
           } catch (err) {
             console.warn('[PaymentAPI] Error updating order status to PAID:', err);
           }
         }
       }
 
-      sendJson(res, 200, {
-        success: true,
-        data: {
-          payment_id: paymentId,
-          order_id: upiData.data.order_id,
-          amount: upiData.data.amount,
-          status: isPaid ? 'PAID' : remoteStatus.toUpperCase(),
-          utr_number: verifiedUtr,
-          paid_at: upiData.data.paid_at,
+      sendJson(
+        res,
+        200,
+        {
+          success: true,
+          data: {
+            payment_id: paymentId,
+            order_id: upiData.data.order_id,
+            amount: upiData.data.amount,
+            status: isPaid ? 'PAID' : remoteStatus.toUpperCase(),
+            utr_number: verifiedUtr,
+            paid_at: upiData.data.paid_at,
+          },
         },
-      });
+        req
+      );
       return;
     }
 
-    sendJson(res, 200, {
-      success: true,
-      data: {
-        payment_id: paymentId,
-        status: paymentRecord?.payment_status || 'PENDING',
+    sendJson(
+      res,
+      200,
+      {
+        success: true,
+        data: {
+          payment_id: paymentId,
+          status: paymentRecord?.payment_status || 'PENDING',
+        },
       },
-    });
+      req
+    );
   } catch (err: any) {
-    sendJson(res, 500, {
-      success: false,
-      message: err?.message || 'Error checking payment status',
-    });
+    sendJson(
+      res,
+      500,
+      {
+        success: false,
+        message: err?.message || 'Error checking payment status',
+      },
+      req
+    );
   }
 }
