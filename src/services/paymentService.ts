@@ -10,6 +10,7 @@ export interface CreateUpiOrderParams {
   redirectUrl?: string;
   amount?: number;
   shopId?: string;
+  items?: Array<{ menuItemId: string; quantity: number }>;
 }
 
 export interface CreateUpiOrderResult {
@@ -30,6 +31,7 @@ export const paymentService = {
       customer_name: params.customerName,
       redirect_url: params.redirectUrl,
       shop_id: params.shopId,
+      items: params.items,
     };
 
     try {
@@ -55,15 +57,18 @@ export const paymentService = {
       }
 
       if (json && json.data) {
+        const checkoutUrl = json.data.checkout_url || json.data.checkoutUrl || json.data.pay_url || json.data.payUrl;
         return {
           success: Boolean(json.success),
           data: {
+            provider: json.data.provider,
             paymentId: json.data.payment_id || json.data.paymentId,
             orderId: json.data.order_id || json.data.orderId,
             amount: json.data.amount,
-            qrCode: json.data.qr_code || json.data.qrCode,
-            upiLink: json.data.upi_link || json.data.upiLink,
-            payUrl: json.data.pay_url || json.data.payUrl,
+            qrCode: json.data.qr_code || json.data.qrCode || '',
+            upiLink: json.data.upi_link || json.data.upiLink || '',
+            payUrl: json.data.pay_url || json.data.payUrl || checkoutUrl,
+            checkoutUrl,
             expiresAt: json.data.expires_at || json.data.expiresAt,
             status: json.data.status,
           },
@@ -115,10 +120,12 @@ export const paymentService = {
         return {
           success: Boolean(json.success),
           data: {
+            provider: json.data.provider,
             paymentId: json.data.payment_id || json.data.paymentId,
             orderId: json.data.order_id || json.data.orderId,
             amount: json.data.amount,
             status: json.data.status,
+            settlementState: json.data.settlement_state || json.data.settlementState,
             utrNumber: json.data.utr_number || json.data.utrNumber,
             paidAt: json.data.paid_at || json.data.paidAt,
           },

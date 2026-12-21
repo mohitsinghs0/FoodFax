@@ -62,6 +62,8 @@ export function getSupabaseServer(): SupabaseClient {
   });
 }
 
+export type PaymentProviderName = 'youpi' | 'upiqrpay';
+
 export function getPlatformUpiQrPayApiKey(): string {
   return (process.env.UPIQRPAY_API_KEY || '').trim();
 }
@@ -70,9 +72,37 @@ export function getPlatformWebhookSecret(): string {
   return (process.env.UPIQRPAY_WEBHOOK_SECRET || '').trim();
 }
 
+export function getYoupiBaseUrl(): string {
+  return (process.env.YOUPI_PG_BASE_URL || '').trim().replace(/\/+$/, '');
+}
+
+export function getYoupiMerchantId(): string {
+  return (process.env.YOUPI_PG_MERCHANT_ID || '').trim();
+}
+
+export function getYoupiMerchantKey(): string {
+  return (process.env.YOUPI_PG_MERCHANT_KEY || process.env.YOUPI_PG_API_KEY || '').trim();
+}
+
+export function getYoupiWebhookSecret(): string {
+  return (process.env.YOUPI_PG_WEBHOOK_SECRET || process.env.YOUPI_WEBHOOK_SECRET || '').trim();
+}
+
+export function shouldAcceptYoupiObservedSuccess(): boolean {
+  return (process.env.YOUPI_PG_REQUIRE_RECONCILED || '').trim().toLowerCase() !== 'true';
+}
+
+export function resolveActivePaymentProvider(): PaymentProviderName {
+  const configured = (process.env.PAYMENT_PROVIDER || 'auto').trim().toLowerCase();
+  if (configured === 'youpi') return 'youpi';
+  if (configured === 'upiqrpay') return 'upiqrpay';
+  if (getYoupiBaseUrl()) return 'youpi';
+  return 'upiqrpay';
+}
+
 export function verifyHmacSha256Signature(rawBody: string, signature: string, secret: string): boolean {
   if (!rawBody || !signature || !secret) return false;
-  const cleanSig = signature.trim().toLowerCase();
+  const cleanSig = signature.trim().replace(/^sha256=/i, '').toLowerCase();
   if (!/^[a-f0-9]+$/.test(cleanSig)) return false;
 
   const expectedHex = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
@@ -125,7 +155,7 @@ export function handleCorsPreflight(
   req: IncomingMessage,
   res: ServerResponse,
   methods = 'GET, POST, OPTIONS',
-  headers = 'Content-Type, Authorization, X-Upiqrpay-Signature'
+  headers = 'Content-Type, Authorization, X-Upiqrpay-Signature, X-Gateway-Signature, X-Merchant-Id, Idempotency-Key'
 ): boolean {
   if (req.method !== 'OPTIONS') return false;
   if (rejectIfDisallowedOrigin(req, res)) return true;
@@ -151,7 +181,7 @@ export function sendJson(
   data: any,
   req?: IncomingMessage,
   methods = 'GET, POST, OPTIONS',
-  allowedHeaders = 'Content-Type, Authorization, X-Upiqrpay-Signature'
+  allowedHeaders = 'Content-Type, Authorization, X-Upiqrpay-Signature, X-Gateway-Signature, X-Merchant-Id, Idempotency-Key'
 ): void {
   const allowedOrigin = req ? getCorsOrigin(req) : null;
   const headers: Record<string, string> = {

@@ -12,6 +12,7 @@ import {
   validatePriceAndSubtotal,
   buildCanonicalUpiUri,
   buildUpiAppLaunchUri,
+  extractUpiQueryString,
   sanitizeCheckoutUpiData,
   UpiAppType,
   PLATFORM_UPI_ID as CANONICAL_UPI_ID,
@@ -280,12 +281,16 @@ export const CheckoutView: React.FC = () => {
   // STRICT PRICING INTEGRITY: Never alter customer price with random paise (1.01, 1.02, 1.03, 1.04)
   const payableAmount = grandTotal;
 
-  const activeMerchantPa = (shopDetails?.enableDirectMerchant && shopDetails?.upiId)
+  const defaultMerchantPa = (shopDetails?.enableDirectMerchant && shopDetails?.upiId)
     ? shopDetails.upiId
     : PLATFORM_UPI_ID;
-  const activeMerchantPn = (shopDetails?.enableDirectMerchant && shopDetails?.name)
+  const defaultMerchantPn = (shopDetails?.enableDirectMerchant && shopDetails?.name)
     ? shopDetails.name
     : PLATFORM_MERCHANT_NAME;
+
+  const activeUpiParams = new URLSearchParams(extractUpiQueryString(activeUpiLink));
+  const activeMerchantPa = (activeUpiParams.get('pa') || defaultMerchantPa).trim();
+  const activeMerchantPn = (activeUpiParams.get('pn') || defaultMerchantPn).trim();
 
   /**
    * Builds app-specific Android Chrome Intent / iOS / standard UPI launch links.
@@ -576,8 +581,8 @@ export const CheckoutView: React.FC = () => {
     setErrorMessage(null);
 
     // 2. Central Platform Merchant Policy: Mohit Santosh Singh (BharatPe UPI ID)
-    const targetUpiId = activeMerchantPa;
-    const targetShopName = activeMerchantPn;
+    const targetUpiId = defaultMerchantPa;
+    const targetShopName = defaultMerchantPn;
     const orderNote = `FoodFax Order ${tempTxnRef}`;
     const instantUpiLink = buildCanonicalUpiUri({
       pa: targetUpiId,
@@ -602,13 +607,20 @@ export const CheckoutView: React.FC = () => {
     setIsPaymentModalOpen(true);
     setIsSubmitting(false);
 
-    // 4. Background registration with UPIQRPay for automatic webhook / polling settlement
+    // 4. Background registration with YouPI-PG / active payment adapter for webhook & auto-verify polling
+    const snapshotItems = (items && items.length > 0 ? items : cartItemsSnapshotRef.current).map(
+      ({ menuItem, quantity }) => ({
+        menuItemId: menuItem.id,
+        quantity,
+      })
+    );
     paymentService.createUpiOrder({
       orderId: tempTxnRef,
       customerPhone: customerPhone.trim(),
       customerName: customerName.trim(),
       amount: grandTotal,
       shopId: effectiveShopId,
+      items: snapshotItems,
     }).then((upiResult) => {
       if (upiResult.success && upiResult.data) {
         setUpiData((prev) => {
@@ -1181,7 +1193,9 @@ export const CheckoutView: React.FC = () => {
                     <span className="block text-[10px] uppercase font-bold text-slate-400">Exact Amount To Pay</span>
                     <span className="text-xl font-black text-slate-900">₹{payableAmount}</span>
                     <span className="block text-[10px] font-semibold text-emerald-700 mt-0.5">
-                      ✓ BharatPe / UPIQRPay Auto-Verify Active
+                      {upiData?.provider === 'youpi'
+                        ? '✓ YouPI-PG 0%-Fee Auto-Verify Active'
+                        : '✓ BharatPe / UPIQRPay Auto-Verify Active'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 text-xs font-mono font-bold bg-white px-2.5 py-1 rounded-xl border border-slate-200 text-slate-700 shadow-2xs">
@@ -1374,6 +1388,18 @@ export const CheckoutView: React.FC = () => {
                               <p className="text-[10px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg p-2 leading-snug">
                                 {qrHelperStatus}
                               </p>
+                            )}
+
+                            {upiData?.checkoutUrl && /^https?:\/\//i.test(upiData.checkoutUrl) && (
+                              <a
+                                href={upiData.checkoutUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>Open YouPI-PG Payment Page</span>
+                              </a>
                             )}
                           </div>
                         </div>

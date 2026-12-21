@@ -588,6 +588,7 @@ export function normalizePaymentStatus(rawStatus?: string | null): 'WAITING' | '
  */
 export function sanitizeCheckoutUpiData<
   T extends {
+    provider?: string;
     paymentId: string;
     orderId: string;
     amount: number;
@@ -595,6 +596,7 @@ export function sanitizeCheckoutUpiData<
     upiLink: string;
     signedUpiLink?: string;
     payUrl?: string;
+    checkoutUrl?: string;
     expiresAt: string;
     status: string;
   }
@@ -602,25 +604,54 @@ export function sanitizeCheckoutUpiData<
   currentData: T,
   gatewayResponse: any,
   originalGrandTotal: number
-): T & { signedUpiLink?: string } {
-  const rawGatewayUpi = gatewayResponse?.upiLink || gatewayResponse?.upi_link || '';
+): T & { signedUpiLink?: string; provider?: string; checkoutUrl?: string } {
+  const rawGatewayUpi = String(gatewayResponse?.upiLink || gatewayResponse?.upi_link || '').trim();
+  const rawGatewayQr = String(gatewayResponse?.qrCode || gatewayResponse?.qr_code || '').trim();
+  const rawCheckoutUrl = String(
+    gatewayResponse?.checkoutUrl || gatewayResponse?.checkout_url || gatewayResponse?.payUrl || gatewayResponse?.pay_url || ''
+  ).trim();
+  const hasBlockedAlias =
+    /foodads/i.test(rawGatewayUpi) || /foodads/i.test(rawGatewayQr) || /foodads/i.test(rawCheckoutUrl);
+
   const currentParams = new URLSearchParams(extractUpiQueryString(currentData.upiLink));
   const expectedPa = (currentParams.get('pa') || PLATFORM_UPI_ID).trim();
   const gwAmount = gatewayResponse?.amount !== undefined ? Number(gatewayResponse.amount) : originalGrandTotal;
   const amountMatches = Number.isFinite(gwAmount) && Math.abs(gwAmount - originalGrandTotal) < 0.01;
   const validSignedLink =
-    amountMatches && isTrustedSignedUpiUri(rawGatewayUpi, expectedPa)
-      ? String(rawGatewayUpi).trim()
+    !hasBlockedAlias && amountMatches && isTrustedSignedUpiUri(rawGatewayUpi, expectedPa)
+      ? rawGatewayUpi
       : currentData.signedUpiLink;
+
+  const isTrustedYoupiProvider =
+    String(gatewayResponse?.provider || '').toLowerCase() === 'youpi' &&
+    amountMatches &&
+    !hasBlockedAlias;
+
+  const safeYoupiQr =
+    isTrustedYoupiProvider && (/^https:\/\//i.test(rawGatewayQr) || /^data:image\//i.test(rawGatewayQr))
+      ? rawGatewayQr
+      : currentData.qrCode;
+
+  const safeYoupiUpiLink =
+    isTrustedYoupiProvider && /^upi:\/\/pay\?/i.test(rawGatewayUpi) && Boolean(new URLSearchParams(extractUpiQueryString(rawGatewayUpi)).get('pa'))
+      ? rawGatewayUpi
+      : currentData.upiLink;
+
+  const safeCheckoutUrl =
+    isTrustedYoupiProvider && /^https?:\/\//i.test(rawCheckoutUrl)
+      ? rawCheckoutUrl
+      : currentData.checkoutUrl;
 
   return {
     ...currentData,
+    provider: isTrustedYoupiProvider ? 'youpi' : currentData.provider,
     paymentId: gatewayResponse?.paymentId || gatewayResponse?.payment_id || currentData.paymentId,
-    // Preserve canonical platform QR code & UPI links to avoid third-party "FoodAds" errors
-    qrCode: currentData.qrCode,
-    upiLink: currentData.upiLink,
+    // Preserve canonical platform QR & UPI links unless verified non-spoofed YouPI-PG payload matches
+    qrCode: safeYoupiQr,
+    upiLink: safeYoupiUpiLink,
     signedUpiLink: validSignedLink,
-    payUrl: currentData.payUrl,
+    payUrl: safeCheckoutUrl || currentData.payUrl,
+    checkoutUrl: safeCheckoutUrl,
     expiresAt: gatewayResponse?.expires_at || gatewayResponse?.expiresAt || currentData.expiresAt,
     status: gatewayResponse?.status || currentData.status,
     amount: originalGrandTotal,

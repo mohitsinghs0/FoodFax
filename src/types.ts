@@ -357,22 +357,26 @@ export interface PaymentRecord {
 }
 
 export interface UPIQRPayCreateResponse {
+  provider?: 'youpi' | 'upiqrpay' | string;
   paymentId: string;
   amount: number;
   orderId: string;
-  qrCode: string; // Base64 data URI or QR image URL
+  qrCode: string; // Base64 data URI, SVG data URI, or QR image URL
   upiLink: string; // upi://pay?...
   signedUpiLink?: string; // Verified NPCI-signed gateway URI when available
   payUrl?: string;
+  checkoutUrl?: string;
   expiresAt: string;
   status: string;
 }
 
 export interface UPIQRPayStatusResponse {
+  provider?: 'youpi' | 'upiqrpay' | string;
   paymentId: string;
   orderId: string;
   amount: number;
   status: 'pending' | 'success' | 'expired' | 'cancelled' | 'PAID' | string;
+  settlementState?: string;
   utrNumber?: string;
   paidAt?: string;
 }
