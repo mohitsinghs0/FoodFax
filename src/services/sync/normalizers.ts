@@ -66,7 +66,6 @@ export const MENU_ITEM_COLUMNS = [
   'display_order',
   'customization_options',
   'is_active',
-  'is_demo',
   'created_at',
   'updated_at',
 ].join(', ');
