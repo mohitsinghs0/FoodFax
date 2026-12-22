@@ -296,8 +296,13 @@ class OrderRealtimeService {
     };
   }
 
-  public subscribeToCustomer(customerId: string | undefined, onOrdersUpdate: OrdersListCallback): () => void {
-    const channelKey = customerId || '__anonymous_customer__';
+  public subscribeToCustomer(
+    customerId: string | undefined,
+    onOrdersUpdate: OrdersListCallback,
+    customerPhone?: string
+  ): () => void {
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(-10);
+    const channelKey = `${customerId || '__anonymous_customer__'}:${phoneDigits || 'no-phone'}`;
     let shared = this.customerChannels.get(channelKey);
 
     if (!shared) {
@@ -315,7 +320,7 @@ class OrderRealtimeService {
       };
 
       const refreshNow = async () => {
-        const orders = await orderService.getCustomerOrders(customerId);
+        const orders = await orderService.getCustomerOrders(customerId, customerPhone);
         emit(orders);
       };
 

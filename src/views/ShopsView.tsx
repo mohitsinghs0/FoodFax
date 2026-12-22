@@ -1,10 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
 import { shopService } from '../services/shopService';
+import { bucketByShopRadius, MAX_VISIBLE_RADIUS_KM, PRIMARY_NEARBY_RADIUS_KM } from '../services/geoService';
 import { Shop, StallType } from '../types';
 import { ShopCard } from '../components/shop/ShopCard';
-import { Store, Search, Filter, MapPin, Sparkles, ArrowLeft } from 'lucide-react';
+import { Store, Search, Filter, MapPin, Sparkles, ArrowLeft, Bike } from 'lucide-react';
 
 const STALL_TYPES: (StallType | 'All')[] = [
   'All',
@@ -62,19 +63,30 @@ export const ShopsView: React.FC = () => {
     };
   }, []);
 
-  const filteredShops = shops.filter((s) => {
-    const matchType = selectedStallType === 'All' || s.stallType === selectedStallType;
-    const matchSearch =
-      !searchQuery ||
-      (s.name && s.name.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (s.location?.address && s.location.address.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (s.location?.landmark && s.location.landmark.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (s.tagline && s.tagline.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchOpen = !onlyOpen || s.isOpen;
-    const matchVeg = !onlyVeg || s.isPureVeg;
+  const filteredShops = useMemo(() => {
+    const matching = shops.filter((s) => {
+      const dist = s.location?.distanceKm ?? 999;
+      if (dist > MAX_VISIBLE_RADIUS_KM) return false;
+      const matchType = selectedStallType === 'All' || s.stallType === selectedStallType;
+      const matchSearch =
+        !searchQuery ||
+        (s.name && s.name.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        (s.location?.address && s.location.address.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        (s.location?.landmark && s.location.landmark.toLowerCase().includes(searchQuery.toLowerCase())) ||
+        (s.tagline && s.tagline.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchOpen = !onlyOpen || s.isOpen;
+      const matchVeg = !onlyVeg || s.isPureVeg;
 
-    return matchType && matchSearch && matchOpen && matchVeg;
-  });
+      return matchType && matchSearch && matchOpen && matchVeg;
+    });
+
+    return matching.sort((a, b) => (a.location?.distanceKm ?? 999) - (b.location?.distanceKm ?? 999));
+  }, [shops, selectedStallType, searchQuery, onlyOpen, onlyVeg]);
+
+  const radiusBuckets = useMemo(
+    () => bucketByShopRadius(filteredShops, PRIMARY_NEARBY_RADIUS_KM, MAX_VISIBLE_RADIUS_KM),
+    [filteredShops]
+  );
 
   return (
     <div className="py-4 sm:py-6 px-3.5 sm:px-6 max-w-6xl mx-auto space-y-5 sm:space-y-6 pb-28 sm:pb-12 min-w-0 overflow-x-hidden">
@@ -157,24 +169,55 @@ export const ShopsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Grid of Shops */}
+      {/* Grid of Shops (0–2 km Primary, 2–3 km Extended, >3 km Hidden) */}
       {loading ? (
         <div className="py-20 text-center text-slate-400">
           <div className="w-8 h-8 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
           <p className="text-sm font-medium">Loading food stalls...</p>
         </div>
-      ) : filteredShops.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-          {filteredShops.map((shop) => (
-            <ShopCard key={shop.id} shop={shop} />
-          ))}
+      ) : radiusBuckets.visible.length > 0 ? (
+        <div className="space-y-6">
+          {radiusBuckets.within2Km.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-emerald-600" />
+                  <span>Within 2 km ({radiusBuckets.within2Km.length})</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {radiusBuckets.within2Km.map((shop) => (
+                  <ShopCard key={shop.id} shop={shop} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {radiusBuckets.between2And3Km.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-1.5">
+                  <Bike className="w-4 h-4 text-amber-600" />
+                  <span>2–3 km Away ({radiusBuckets.between2And3Km.length})</span>
+                </h2>
+                <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                  Slightly farther
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {radiusBuckets.between2And3Km.map((shop) => (
+                  <ShopCard key={shop.id} shop={shop} />
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       ) : (
         <div className="py-16 text-center bg-white rounded-2xl border border-slate-200/80 p-8 max-w-md mx-auto">
           <Store className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h3 className="font-bold text-slate-800 text-base mb-1">No matching stalls found</h3>
+          <h3 className="font-bold text-slate-800 text-base mb-1">No stalls within 3 km</h3>
           <p className="text-xs text-slate-500 mb-4">
-            Try choosing another stall category or clearing search filters.
+            We show registered FoodFax stalls within 3 km of your location. Try clearing filters or updating your area.
           </p>
           <button
             onClick={() => {

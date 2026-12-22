@@ -9,6 +9,9 @@ import {
   CityPreset, 
   getBrowserLocation, 
   DEFAULT_CUSTOMER_LOCATION,
+  PRIMARY_NEARBY_RADIUS_KM,
+  MAX_VISIBLE_RADIUS_KM,
+  bucketByShopRadius,
   calculateDistanceKm 
 } from '../services/geoService';
 import { Shop, ShopCategory, Order } from '../types';
@@ -613,7 +616,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
     return match ? parseInt(match[0], 10) : 10;
   };
 
-  // Compute live shop distance and apply filters (strictly excluding suspended or KYC-pending shops)
+  // Compute live shop distance and strictly limit visible shops to <= 3 km (0–2 km primary, 2–3 km extended)
   const processedShops = useMemo(() => {
     return shops
       .filter(shop => !isShopSuspendedOrKycPending(shop))
@@ -629,15 +632,16 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
           calculatedDistance: dist ?? 999,
         };
       })
+      .filter(shop => shop.calculatedDistance <= MAX_VISIBLE_RADIUS_KM)
       .sort((a, b) => (a.calculatedDistance ?? 999) - (b.calculatedDistance ?? 999));
   }, [shops, activeLocation.latitude, activeLocation.longitude]);
 
-  // Apply distance, category, and quick filter chips
+  // Apply distance, category, and quick filter chips (never show shops beyond 3 km)
   const filteredShops = useMemo(() => {
-    const list = processedShops.filter(shop => {
-      // Distance filter
-      if (distanceFilter === '2km' && shop.calculatedDistance > 2.0) return false;
-      if (distanceFilter === '4km' && shop.calculatedDistance > 4.0) return false;
+    return processedShops.filter(shop => {
+      // Distance filter within the 3 km ceiling
+      if (distanceFilter === '2km' && shop.calculatedDistance > PRIMARY_NEARBY_RADIUS_KM) return false;
+      if (distanceFilter === '4km' && shop.calculatedDistance > MAX_VISIBLE_RADIUS_KM) return false;
 
       // Category filter
       if (selectedCategory !== 'all') {
@@ -670,38 +674,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
 
       return true;
     });
-
-    // If explicit 2km/4km filter returned 0, but shops exist in the region, gracefully fall back to all matching shops
-    // so user is never left staring at an empty list
-    if (list.length === 0 && (distanceFilter === '2km' || distanceFilter === '4km') && processedShops.length > 0) {
-      return processedShops.filter(shop => {
-        if (selectedCategory !== 'all') {
-          const selObj = categories.find((c) => c.id === selectedCategory);
-          const selVisual = selObj ? getCategoryVisual(selObj) : null;
-          const selKeywords = [
-            selectedCategory.toLowerCase(),
-            selObj?.name?.toLowerCase() || '',
-            selVisual?.cleanName.toLowerCase() || '',
-          ].filter(Boolean);
-
-          const hasCat = shop.categories && shop.categories.some((c) => {
-            const cl = c.toLowerCase();
-            return selKeywords.some((kw) => cl.includes(kw) || kw.includes(cl));
-          });
-
-          const nameMatch = selKeywords.some((kw) =>
-            shop.name.toLowerCase().includes(kw) || shop.tagline.toLowerCase().includes(kw)
-          );
-
-          if (!hasCat && !nameMatch) return false;
-        }
-        if (onlyOpen && !shop.isOpen) return false;
-        if (onlyVeg && !shop.isPureVeg) return false;
-        return true;
-      });
-    }
-
-    return list;
   }, [
     processedShops, 
     distanceFilter, 
@@ -713,28 +685,33 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
     onlyTopRated
   ]);
 
+  const radiusBuckets = useMemo(
+    () => bucketByShopRadius(filteredShops, PRIMARY_NEARBY_RADIUS_KM, MAX_VISIBLE_RADIUS_KM),
+    [filteredShops]
+  );
+
   // Distance counts for switchers
   const shopsUnder2km = useMemo(() => 
-    processedShops.filter(s => s.calculatedDistance <= 2.0).length,
+    processedShops.filter(s => s.calculatedDistance <= PRIMARY_NEARBY_RADIUS_KM).length,
     [processedShops]
   );
   const shopsUnder4km = useMemo(() => 
-    processedShops.filter(s => s.calculatedDistance <= 4.0).length,
+    processedShops.filter(s => s.calculatedDistance <= MAX_VISIBLE_RADIUS_KM).length,
     [processedShops]
   );
 
-  // "Popular Near You" Rail: High rating + prioritized by proximity
+  // "Popular Near You" Rail: High rating within 3 km ceiling
   const popularNearYou = useMemo(() => {
     return processedShops
-      .filter(s => (s.rating || 0) >= 4.0 && s.calculatedDistance <= (distanceFilter === '4km' ? 4.0 : 5.0))
+      .filter(s => (s.rating || 0) >= 4.0 && s.calculatedDistance <= MAX_VISIBLE_RADIUS_KM)
       .sort((a, b) => a.calculatedDistance - b.calculatedDistance)
       .slice(0, 6);
-  }, [processedShops, distanceFilter]);
+  }, [processedShops]);
 
-  // Contextual Data-Driven Section 1: Best Vada Pav Near You
+  // Contextual Data-Driven Section 1: Best Vada Pav Near You (<= 3 km)
   const vadaPavNearYou = useMemo(() => {
     return processedShops.filter(s => 
-      s.calculatedDistance <= 4.0 &&
+      s.calculatedDistance <= MAX_VISIBLE_RADIUS_KM &&
       (s.categories?.includes('vada-pav') || 
        s.name.toLowerCase().includes('vada') || 
        s.tagline.toLowerCase().includes('vada'))
@@ -1078,7 +1055,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>🛵 Bike / Car (4 km)</span>
+              <span>🛵 Up to 3 km</span>
               {shopsUnder4km > 0 && (
                 <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                   distanceFilter === '4km' ? 'bg-orange-100 text-orange-700' : 'bg-slate-200 text-slate-700'
@@ -1097,7 +1074,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>All ({processedShops.length})</span>
+              <span>All ≤3 km ({processedShops.length})</span>
             </button>
           </div>
         </div>
@@ -1129,14 +1106,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
               <h3 className="text-base sm:text-lg font-bold text-slate-900">
                 {distanceFilter === '2km'
                   ? 'No food stalls within 2 km walking range'
-                  : distanceFilter === '4km'
-                  ? 'No food stalls within 4 km vehicle range'
-                  : 'No shops match your active filters'}
+                  : 'No registered food stalls within 3 km'}
               </h3>
               <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
                 {distanceFilter === '2km'
-                  ? `No registered food counters found within 2 km of ${activeLocation.area || activeLocation.city}. Expand to Bike/Car mode to browse up to 4 km.`
-                  : 'Try resetting category or dietary filters to view all nearby food counters.'}
+                  ? `No registered food counters found within 2 km of ${activeLocation.area || activeLocation.city}. Check up to 3 km to see slightly farther stalls.`
+                  : 'FoodFax shows stalls within 3 km of your current location. Refresh your GPS or try changing area.'}
               </p>
             </div>
 
@@ -1148,7 +1123,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
                   className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold shadow-xs transition-colors flex items-center gap-1.5"
                 >
                   <Bike className="w-4 h-4" />
-                  <span>Check Up to 4 km (Bike/Car Mode · {shopsUnder4km} stalls)</span>
+                  <span>Check 2–3 km Range ({shopsUnder4km} stalls)</span>
                 </button>
               )}
 
@@ -1173,15 +1148,51 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-            {filteredShops.map((shop) => (
-              <ShopCard
-                key={shop.id}
-                shop={shop}
-                isSaved={savedShopIds.includes(shop.id)}
-                onToggleSaved={handleToggleSaved}
-              />
-            ))}
+          <div className="space-y-6">
+            {radiusBuckets.within2Km.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-emerald-600" />
+                    <span>Within 2 km ({radiusBuckets.within2Km.length})</span>
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+                  {radiusBuckets.within2Km.map((shop) => (
+                    <ShopCard
+                      key={shop.id}
+                      shop={shop}
+                      isSaved={savedShopIds.includes(shop.id)}
+                      onToggleSaved={handleToggleSaved}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {radiusBuckets.between2And3Km.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
+                    <Bike className="w-4 h-4 text-amber-600" />
+                    <span>2–3 km Away ({radiusBuckets.between2And3Km.length})</span>
+                  </h3>
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">
+                    Slightly farther
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+                  {radiusBuckets.between2And3Km.map((shop) => (
+                    <ShopCard
+                      key={shop.id}
+                      shop={shop}
+                      isSaved={savedShopIds.includes(shop.id)}
+                      onToggleSaved={handleToggleSaved}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>

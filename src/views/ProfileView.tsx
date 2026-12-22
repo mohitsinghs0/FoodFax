@@ -344,6 +344,38 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ onOpenQRScanner }) => 
         </button>
       </div>
 
+      {/* Legal & Policies (Moved out of Footer for clean UI while staying accessible) */}
+      <div className="bg-white rounded-3xl border border-slate-200/90 shadow-2xs p-4 space-y-2.5">
+        <div className="flex items-center gap-2 text-xs font-extrabold text-slate-700">
+          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+          <span>Legal & Support</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600">
+          <button
+            type="button"
+            onClick={() => navigate('/privacy')}
+            className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition-colors cursor-pointer"
+          >
+            Privacy Policy
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/terms')}
+            className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition-colors cursor-pointer"
+          >
+            Terms of Service
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/refunds')}
+            className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 transition-colors cursor-pointer"
+          >
+            Refund Policy
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-400">Support: support@foodfax.in</p>
+      </div>
+
       {/* Logout */}
       <button
         onClick={handleLogout}

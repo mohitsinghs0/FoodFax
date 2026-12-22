@@ -53,6 +53,10 @@ export interface Shop {
   preparationTimeMinutes: string; // e.g. "5-10" or "10-15"
   isPureVeg: boolean;
   tableServiceAvailable: boolean;
+  acceptsDelivery?: boolean;
+  deliveryFeeType?: 'free' | 'fixed' | string;
+  deliveryFeeAmount?: number;
+  deliveryRadiusKm?: number;
   isRushHour?: boolean;
   featuredItem?: string;
   isDemo?: boolean;
@@ -66,6 +70,28 @@ export interface Shop {
   merchantProvider?: string;
 }
 
+export type ShopOfferType =
+  | 'FREE_DELIVERY'
+  | 'FLAT_OFF'
+  | 'PERCENT_OFF'
+  | 'FESTIVAL_SPECIAL';
+
+export interface ShopOffer {
+  id: string;
+  shopId: string;
+  offerType: ShopOfferType;
+  title: string;
+  subtitle?: string;
+  couponCode?: string;
+  minOrderAmount: number;
+  discountValue: number;
+  maxDiscountCap?: number;
+  badgeLabel?: string;
+  isActive: boolean;
+  startsAt?: string;
+  endsAt?: string;
+}
+
 export interface MenuItem {
   id: string;
   shopId: string;
@@ -77,6 +103,7 @@ export interface MenuItem {
   isAvailable: boolean;
   isVeg: boolean;
   isBestseller?: boolean;
+  specialTag?: string;
   preparationTimeMin?: number;
   preparationMinutes?: string;
   customizationOptions?: any[];
@@ -147,6 +174,10 @@ export interface Order {
   orderStatus: OrderStatus;
   items: OrderItem[];
   subtotal: number;
+  discountAmount?: number;
+  deliveryFee?: number;
+  appliedOfferId?: string;
+  appliedOfferCode?: string;
   total: number;
   estimatedPreparationMinutes: string;
   createdAt: string;

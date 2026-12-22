@@ -47,7 +47,6 @@ const RouteSuspenseFallback: React.FC = () => (
   </div>
 );
 
-import { Footer } from './components/common/Footer';
 import { firestoreSync } from './services/firestoreSyncService';
 
 const AppContent: React.FC = () => {
@@ -175,9 +174,6 @@ const AppContent: React.FC = () => {
           {renderCustomerView()}
         </React.Suspense>
       </main>
-
-      {/* Footer with Legal Policies & Compliance */}
-      <Footer />
 
       {/* Floating Quick Cart Bar (Hidden in Cart, Checkout, and Auth Views) */}
       {!isAuthPage && <FloatingCartBar />}

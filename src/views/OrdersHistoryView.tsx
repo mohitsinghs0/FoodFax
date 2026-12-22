@@ -29,7 +29,7 @@ import { SpendingTrendsChart } from '../components/order/SpendingTrendsChart';
 
 export const OrdersHistoryView: React.FC = () => {
   const { navigate } = useRouter();
-  const { currentUser } = useAuth();
+  const { currentUser, isLoading: isAuthLoading } = useAuth();
   const { highContrast } = useAccessibility();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -37,22 +37,38 @@ export const OrdersHistoryView: React.FC = () => {
   const [reviewingOrderId, setReviewingOrderId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isAuthLoading) {
+      return;
+    }
+
+    let active = true;
     const fetchOrders = async () => {
       setLoading(true);
-      const data = await orderService.getCustomerOrders(currentUser?.id);
-      setOrders(data);
-      setLoading(false);
+      const data = await orderService.getCustomerOrders(currentUser?.id, currentUser?.phone);
+      if (active) {
+        setOrders(data);
+        setLoading(false);
+      }
     };
 
     fetchOrders();
 
     // Listen to real-time events for active customer order updates
-    const unsub = orderRealtimeService.subscribeToCustomer(currentUser?.id, (updatedOrders) => {
-      setOrders(updatedOrders);
-    });
+    const unsub = orderRealtimeService.subscribeToCustomer(
+      currentUser?.id,
+      (updatedOrders) => {
+        if (active) {
+          setOrders(updatedOrders);
+        }
+      },
+      currentUser?.phone
+    );
 
-    return () => unsub();
-  }, [currentUser?.id]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isAuthLoading, currentUser?.id, currentUser?.phone]);
 
   if (loading) {
     return (

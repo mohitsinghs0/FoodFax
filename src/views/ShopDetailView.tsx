@@ -3,39 +3,49 @@ import { useRouter } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
 import { shopService } from '../services/shopService';
 import { menuService } from '../services/menuService';
-import { Shop, MenuItem, ShopCategory } from '../types';
-import { MOCK_SHOPS, MOCK_MENU_ITEMS } from '../data/mockData';
+import { offerService } from '../services/offerService';
+import { Shop, MenuItem, ShopCategory, ShopOffer } from '../types';
 import { MenuItemCard } from '../components/shop/MenuItemCard';
-import { 
-  ArrowLeft, 
-  MapPin, 
-  Clock, 
-  Star, 
-  Phone, 
-  Heart, 
-  Share2, 
-  Search, 
-  Utensils, 
+import { FarDistanceNoticeModal } from '../components/shop/FarDistanceNoticeModal';
+import { ShopOffersSheet } from '../components/shop/ShopOffersSheet';
+import {
+  ArrowLeft,
+  MapPin,
+  Clock,
+  Star,
+  Phone,
+  Heart,
+  Share2,
   AlertCircle,
-  Sparkles,
-  ChevronRight,
-  ShieldCheck,
   Check,
   Bike,
   AlertTriangle,
   Navigation,
-  ExternalLink
+  ExternalLink,
+  BadgePercent,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
+  CheckCircle2,
 } from 'lucide-react';
-import { 
-  calculateDistanceKm, 
-  DEFAULT_CUSTOMER_LOCATION, 
-  resolveShopCoordinates, 
-  buildGoogleMapsDirectionsUrl 
+import {
+  calculateDistanceKm,
+  DEFAULT_CUSTOMER_LOCATION,
+  MAX_VISIBLE_RADIUS_KM,
+  PRIMARY_NEARBY_RADIUS_KM,
+  resolveShopCoordinates,
+  buildGoogleMapsDirectionsUrl,
 } from '../services/geoService';
-import { VegBadge } from '../components/common/VegBadge';
 
 interface ShopDetailViewProps {
   shopId: string;
+}
+
+interface MenuSection {
+  id: string;
+  title: string;
+  badge?: string;
+  items: MenuItem[];
 }
 
 export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
@@ -45,91 +55,87 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
   const [shop, setShop] = useState<Shop | null>(null);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [categories, setCategories] = useState<ShopCategory[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [offers, setOffers] = useState<ShopOffer[]>([]);
   const [onlyVeg, setOnlyVeg] = useState(false);
+  const [onlyBestseller, setOnlyBestseller] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [loading, setLoading] = useState(true);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const [isOffersSheetOpen, setIsOffersSheetOpen] = useState(false);
+  const [isFarNoticeDismissed, setIsFarNoticeDismissed] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setIsFarNoticeDismissed(false);
+    setCollapsedSections({});
+    setIsOffersSheetOpen(false);
+  }, [shopId]);
 
   useEffect(() => {
     let isMounted = true;
     setLoading(true);
 
-    // Safety fallback: Never keep user stuck on loading spinner for more than 8 seconds
     const safetyTimer = setTimeout(() => {
-      if (isMounted) {
-        setLoading(false);
-      }
+      if (isMounted) setLoading(false);
     }, 8000);
 
     const loadShopData = async () => {
       let instantFound: Shop | null = null;
-      // 1. Instant optimistic check: check local stored shops for instant rendering (0ms)
       try {
         const localShops = shopService.getStoredShops();
         const cleanTargetId = decodeURIComponent(String(shopId || '')).toLowerCase().trim();
         const cleanAlpha = cleanTargetId.replace(/[^a-z0-9]/g, '');
-        instantFound = localShops.find(
-          (s) =>
-            (s.id && s.id.toLowerCase() === cleanTargetId) ||
-            (s.slug && s.slug.toLowerCase() === cleanTargetId) ||
-            (s.name && s.name.toLowerCase() === cleanTargetId) ||
-            (cleanAlpha && s.id && s.id.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha) ||
-            (cleanAlpha && s.slug && s.slug.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha) ||
-            (cleanAlpha && s.name && s.name.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha)
-        ) || null;
+        instantFound =
+          localShops.find(
+            (s) =>
+              (s.id && s.id.toLowerCase() === cleanTargetId) ||
+              (s.slug && s.slug.toLowerCase() === cleanTargetId) ||
+              (s.name && s.name.toLowerCase() === cleanTargetId) ||
+              (cleanAlpha && s.id && s.id.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha) ||
+              (cleanAlpha && s.slug && s.slug.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha) ||
+              (cleanAlpha && s.name && s.name.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanAlpha)
+          ) || null;
 
         if (instantFound && isMounted) {
           setShop(instantFound);
           setLoading(false);
           const shopIdLower = instantFound.id.toLowerCase();
           const shopSlugLower = (instantFound.slug || '').toLowerCase();
-          const isItemMatch = (i: MenuItem) => {
+          const cachedMenu = menuService.getStoredItems().filter((i) => {
             const sid = (i.shopId || '').toLowerCase().trim();
             return sid === shopIdLower || (shopSlugLower && sid === shopSlugLower);
-          };
-          const cachedMenu = menuService.getStoredItems().filter(isItemMatch);
-          if (cachedMenu.length > 0) {
-            setMenuItems(cachedMenu);
-          }
+          });
+          if (cachedMenu.length > 0) setMenuItems(cachedMenu);
           setCategories(menuService.getStoredCategories());
           setIsSaved(shopService.isShopSaved(instantFound.id));
         }
-      } catch {}
+      } catch {
+        // ignore cache error
+      }
 
-      // 2. Fetch fresh remote data with timeout
       try {
         let foundShop = await shopService.getShopById(shopId);
-        if (!foundShop && instantFound) {
-          foundShop = instantFound;
-        }
+        if (!foundShop && instantFound) foundShop = instantFound;
 
         if (foundShop && isMounted) {
           setShop(foundShop);
-          try {
-            const [items, cats] = await Promise.all([
-              menuService.getMenuItems(foundShop.id, foundShop.slug),
-              shopService.getCategories(),
-            ]);
-            if (isMounted) {
-              setMenuItems(items || []);
-              setCategories(cats || []);
-              setIsSaved(shopService.isShopSaved(foundShop.id));
-            }
-          } catch {
-            if (isMounted) {
-              const fallbackItems = await menuService.getMenuItems(foundShop.id, foundShop.slug);
-              setMenuItems(fallbackItems || []);
-            }
+          const [items, cats, liveOffers] = await Promise.all([
+            menuService.getMenuItems(foundShop.id, foundShop.slug).catch(() => []),
+            shopService.getCategories().catch(() => []),
+            offerService.getShopOffers(foundShop.id).catch(() => []),
+          ]);
+          if (isMounted) {
+            setMenuItems(items || []);
+            setCategories(cats || []);
+            setOffers(liveOffers || []);
+            setIsSaved(shopService.isShopSaved(foundShop.id));
           }
         }
       } catch (err) {
         console.error('Failed to load shop details:', err);
       } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
+        if (isMounted) setLoading(false);
       }
     };
 
@@ -159,42 +165,6 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
     }
   };
 
-  // Grouped and filtered items
-  const filteredItems = useMemo(() => {
-    return menuItems.filter((item) => {
-      const matchCategory =
-        selectedCategory === 'all' || item.categoryId === selectedCategory;
-      const matchSearch =
-        !searchQuery ||
-        (item.name && item.name.toLowerCase().includes(searchQuery.toLowerCase())) ||
-        (item.description && item.description.toLowerCase().includes(searchQuery.toLowerCase()));
-      const matchVeg = !onlyVeg || item.isVeg;
-
-      return matchCategory && matchSearch && matchVeg;
-    });
-  }, [menuItems, selectedCategory, searchQuery, onlyVeg]);
-
-  // Extract relevant categories for this shop
-  const availableCategories = useMemo(() => {
-    const shopCategoryIds = new Set(menuItems.map((i) => i.categoryId).filter(Boolean));
-    const matched = categories.filter((c) => shopCategoryIds.has(c.id));
-    shopCategoryIds.forEach((catId) => {
-      if (!matched.some((c) => c.id === catId)) {
-        const formattedName = catId
-          .replace(/^cat[_-]/i, '')
-          .replace(/[_-]/g, ' ')
-          .replace(/\b\w/g, (l) => l.toUpperCase());
-        matched.push({
-          id: catId,
-          name: formattedName || 'Special',
-          iconName: 'Utensils',
-        });
-      }
-    });
-    return matched;
-  }, [categories, menuItems]);
-
-  // Distance from active customer location
   const distanceKm = useMemo(() => {
     if (!shop) return undefined;
     let customerLoc = DEFAULT_CUSTOMER_LOCATION;
@@ -202,11 +172,11 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
       const saved = localStorage.getItem('foodfax_active_location');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.latitude && parsed.longitude) {
-          customerLoc = parsed;
-        }
+        if (parsed.latitude && parsed.longitude) customerLoc = parsed;
       }
-    } catch {}
+    } catch {
+      // ignore
+    }
 
     const sLat = shop.latitude || shop.location?.latitude;
     const sLng = shop.longitude || shop.location?.longitude;
@@ -216,14 +186,106 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
     return shop.location?.distanceKm;
   }, [shop]);
 
-  const shopCoords = useMemo(() => {
-    return resolveShopCoordinates(shop);
-  }, [shop]);
+  const isFarAwayNoticeVisible =
+    !loading &&
+    Boolean(shop) &&
+    !isFarNoticeDismissed &&
+    distanceKm !== undefined &&
+    distanceKm > PRIMARY_NEARBY_RADIUS_KM &&
+    distanceKm <= MAX_VISIBLE_RADIUS_KM;
+
+  const shopCoords = useMemo(() => resolveShopCoordinates(shop), [shop]);
 
   const directionsUrl = useMemo(() => {
     if (!shop) return 'https://maps.google.com';
     return buildGoogleMapsDirectionsUrl(shopCoords.latitude, shopCoords.longitude, shop.name);
   }, [shop, shopCoords]);
+
+  const filteredItems = useMemo(() => {
+    return menuItems.filter((item) => {
+      if (onlyVeg && !item.isVeg) return false;
+      if (onlyBestseller && !item.isBestseller) return false;
+      return true;
+    });
+  }, [menuItems, onlyVeg, onlyBestseller]);
+
+  // Build Zomato-style accordion sections strictly from real Supabase menu items (zero fake items!)
+  const menuSections = useMemo<MenuSection[]>(() => {
+    if (filteredItems.length === 0) return [];
+    const sections: MenuSection[] = [];
+
+    // 1. Recommended for you (real bestseller items only)
+    const recommended = filteredItems.filter((item) => item.isBestseller);
+    if (recommended.length > 0) {
+      sections.push({
+        id: 'recommended',
+        title: 'Recommended for you',
+        items: recommended,
+      });
+    }
+
+    // 2. Items starting at ₹99 (real items priced <= ₹99)
+    const under99 = filteredItems.filter((item) => Number(item.price) > 0 && Number(item.price) <= 99);
+    if (under99.length > 0) {
+      sections.push({
+        id: 'under-99',
+        title: 'Items starting at ₹99',
+        items: under99,
+      });
+    }
+
+    // 3. Seasonal / Festival Specials (only when shop owner tags items with `specialTag`)
+    const specialMap = new Map<string, MenuItem[]>();
+    for (const item of filteredItems) {
+      const tag = item.specialTag ? String(item.specialTag).trim() : '';
+      if (!tag) continue;
+      if (!specialMap.has(tag)) specialMap.set(tag, []);
+      specialMap.get(tag)!.push(item);
+    }
+    specialMap.forEach((items, tag) => {
+      sections.push({
+        id: `special-${tag.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        title: tag,
+        badge: 'Special',
+        items,
+      });
+    });
+
+    // 4. Real category accordions
+    const categoryNameMap = new Map<string, string>();
+    categories.forEach((c) => categoryNameMap.set(c.id, c.name));
+
+    const byCategory = new Map<string, MenuItem[]>();
+    for (const item of filteredItems) {
+      const catId = item.categoryId || 'menu';
+      if (!byCategory.has(catId)) byCategory.set(catId, []);
+      byCategory.get(catId)!.push(item);
+    }
+
+    byCategory.forEach((items, catId) => {
+      const formattedName =
+        categoryNameMap.get(catId) ||
+        catId
+          .replace(/^cat[_-]/i, '')
+          .replace(/[_-]/g, ' ')
+          .replace(/\b\w/g, (l) => l.toUpperCase()) ||
+        'Menu';
+      sections.push({
+        id: `cat-${catId}`,
+        title: formattedName,
+        items,
+      });
+    });
+
+    return sections;
+  }, [filteredItems, categories]);
+
+  const toggleSection = (sectionId: string) => {
+    setCollapsedSections((prev) => ({
+      ...prev,
+      [sectionId]: !prev[sectionId],
+    }));
+  };
 
   if (loading) {
     return (
@@ -252,142 +314,135 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
     );
   }
 
+  const primaryOffer = offers[0] || null;
+  const hasRealRating = typeof shop.rating === 'number' && shop.rating > 0;
+
   return (
-    <div className="pb-24">
-      {/* Top Banner & Header */}
-      <div className="relative h-56 sm:h-72 w-full bg-slate-900 overflow-hidden">
+    <div className="pb-28 bg-[#F8F9FA] min-h-screen">
+      {/* Compact Hero Cover with Floating Controls */}
+      <div className="relative h-44 sm:h-60 w-full bg-slate-900 overflow-hidden">
         <img
           src={
-            (shop.bannerImage && shop.bannerImage.trim() !== '')
+            shop.bannerImage && shop.bannerImage.trim() !== ''
               ? shop.bannerImage.trim()
-              : (shop.image && shop.image.trim() !== '')
+              : shop.image && shop.image.trim() !== ''
               ? shop.image.trim()
               : 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=1200&q=80'
           }
           alt={shop.name}
-          className="w-full h-full object-cover opacity-85"
+          className="w-full h-full object-cover opacity-90"
           loading="lazy"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/20" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-black/20" />
 
-        {/* Floating Top Controls */}
-        <div className="absolute top-4 inset-x-4 sm:inset-x-8 max-w-7xl mx-auto flex items-center justify-between">
+        <div className="absolute top-3.5 inset-x-4 sm:inset-x-8 max-w-5xl mx-auto flex items-center justify-between">
           <button
             onClick={goBack}
-            className="p-2.5 rounded-full bg-black/40 hover:bg-black/60 text-white backdrop-blur-md transition-colors"
+            className="p-2.5 rounded-full bg-white/95 hover:bg-white text-slate-900 shadow-md transition-colors cursor-pointer"
             aria-label="Back"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4.5 h-4.5" />
           </button>
 
           <div className="flex items-center gap-2">
             <button
               onClick={handleShare}
-              className="p-2.5 rounded-full bg-black/40 hover:bg-black/60 text-white backdrop-blur-md transition-colors relative"
+              className="p-2.5 rounded-full bg-white/95 hover:bg-white text-slate-900 shadow-md transition-colors cursor-pointer"
               aria-label="Share"
             >
-              {copiedLink ? <Check className="w-5 h-5 text-emerald-400" /> : <Share2 className="w-5 h-5" />}
+              {copiedLink ? <Check className="w-4.5 h-4.5 text-emerald-600" /> : <Share2 className="w-4.5 h-4.5" />}
             </button>
             <button
               onClick={handleToggleSaved}
-              className="p-2.5 rounded-full bg-black/40 hover:bg-black/60 text-white backdrop-blur-md transition-colors"
+              className="p-2.5 rounded-full bg-white/95 hover:bg-white text-slate-900 shadow-md transition-colors cursor-pointer"
               aria-label="Save"
             >
-              <Heart
-                className={`w-5 h-5 ${isSaved ? 'fill-red-500 text-red-500' : 'text-white'}`}
-              />
+              <Heart className={`w-4.5 h-4.5 ${isSaved ? 'fill-rose-500 text-rose-500' : 'text-slate-800'}`} />
             </button>
           </div>
         </div>
-
-        {/* Stall Header Info Overlay */}
-        <div className="absolute bottom-4 sm:bottom-6 inset-x-4 sm:inset-x-8 max-w-7xl mx-auto text-white">
-          <div className="flex items-center gap-2 flex-wrap mb-1.5">
-            <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-orange-500 text-white uppercase tracking-wider shadow-xs">
-              {shop.stallType}
-            </span>
-            {shop.isPureVeg && (
-              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-extrabold bg-emerald-600 text-white uppercase tracking-wider flex items-center gap-1 shadow-xs">
-                <span className="w-1.5 h-1.5 rounded-full bg-white" /> Pure Veg
-              </span>
-            )}
-            <span
-              className={`px-2.5 py-0.5 rounded-md text-[11px] font-extrabold uppercase tracking-wider ${
-                shop.isOpen ? 'bg-emerald-500 text-white' : 'bg-rose-600 text-white'
-              }`}
-            >
-              {shop.isOpen ? 'Open Now' : 'Closed'}
-            </span>
-          </div>
-
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight">{shop.name}</h1>
-          <p className="text-xs sm:text-sm text-slate-200 mt-1 max-w-2xl line-clamp-1">
-            {shop.tagline || shop.description}
-          </p>
-        </div>
       </div>
 
-      {/* Meta Bar */}
-      <div className="bg-white border-b border-slate-200 px-3 sm:px-8 py-3 sm:py-3.5 shadow-2xs">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
-          <div className="flex items-center gap-2.5 sm:gap-4 flex-wrap">
-            <div className="flex items-center gap-1 font-bold text-slate-800">
-              <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
-              <span>{shop.rating.toFixed(1)}</span>
-              <span className="text-slate-400 font-normal">({shop.totalReviews}+)</span>
-            </div>
-            <span className="text-slate-300">•</span>
-            <div className="flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-slate-400" />
-              <span>Prep: {shop.preparationTimeMinutes} mins</span>
-            </div>
-            <span className="text-slate-300">•</span>
-            <div className="flex items-center gap-1 min-w-0">
-              <MapPin className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-              <span className="truncate max-w-[150px] xs:max-w-xs">{shop.location?.address || shop.address || 'Counter Stall'}</span>
-            </div>
-
-            {distanceKm !== undefined && (
-              <>
-                <span className="text-slate-300">•</span>
-                <div
-                  className={`flex items-center gap-1 font-bold px-2 py-0.5 rounded-md border text-[11px] ${
-                    distanceKm <= 2.0
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : distanceKm <= 4.0
-                      ? 'bg-amber-50 text-amber-700 border-amber-200'
-                      : 'bg-rose-50 text-rose-700 border-rose-200'
+      {/* Zomato-Style Clean White Header Card */}
+      <div className="bg-white border-b border-slate-200/80 shadow-2xs">
+        <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-4 pb-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight leading-tight">
+                  {shop.name}
+                </h1>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider ${
+                    shop.isOpen ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
                   }`}
                 >
-                  {distanceKm <= 2.0 ? (
-                    <>
-                      <MapPin className="w-3 h-3 text-emerald-600" />
-                      <span>~{distanceKm} km (Walking Zone)</span>
-                    </>
-                  ) : distanceKm <= 4.0 ? (
-                    <>
-                      <Bike className="w-3 h-3 text-amber-600" />
-                      <span>~{distanceKm} km (Bike / Car Zone)</span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertTriangle className="w-3 h-3 text-rose-600" />
-                      <span>~{distanceKm} km (Exceeds 4 km Limit)</span>
-                    </>
-                  )}
+                  {shop.isOpen ? 'Open' : 'Closed'}
+                </span>
+              </div>
+
+              {/* Location & Distance Line */}
+              <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-1 flex-wrap">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                {distanceKm !== undefined && (
+                  <span className="font-bold text-slate-800">{distanceKm.toFixed(1)} km</span>
+                )}
+                <span className="text-slate-300">•</span>
+                <span className="truncate max-w-[200px] sm:max-w-sm">
+                  {shop.area || shop.location?.address || shop.city || 'Vasai-Virar'}
+                </span>
+              </div>
+
+              {/* Prep Time Line */}
+              <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-1">
+                <Clock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                <span className="font-semibold text-slate-700">{shop.preparationTimeMinutes} mins</span>
+                {shop.tagline && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span className="truncate text-slate-500 max-w-[180px] sm:max-w-md">{shop.tagline}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Rating Pill Badge */}
+            {hasRealRating && (
+              <div className="flex flex-col items-end flex-shrink-0">
+                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-700 text-white text-xs font-black shadow-xs">
+                  <span>{shop.rating.toFixed(1)}</span>
+                  <Star className="w-3 h-3 fill-white text-white" />
                 </div>
-              </>
+                {shop.totalReviews > 0 && (
+                  <span className="text-[10px] font-semibold text-slate-500 underline decoration-dotted mt-1">
+                    {shop.totalReviews}+ ratings
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
+          {/* Info Pills Row */}
+          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-semibold">
+              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+              <span>{shop.stallType}</span>
+            </span>
+
+            {shop.isPureVeg && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                <span>Pure Veg</span>
+              </span>
+            )}
+
             {shop.contactPhone && (
               <a
                 href={`tel:${shop.contactPhone}`}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold transition-colors flex-1 sm:flex-none shadow-2xs text-xs"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold transition-colors"
               >
-                <Phone className="w-3.5 h-3.5 text-orange-500" />
-                <span>{shop.contactPhone}</span>
+                <Phone className="w-3 h-3 text-orange-600" />
+                <span>Call</span>
               </a>
             )}
 
@@ -395,129 +450,191 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
               href={directionsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-700 active:scale-95 text-white font-bold text-xs transition-all shadow-xs flex-1 sm:flex-none cursor-pointer"
-              title="Get turn-by-turn directions to this stall on Google Maps"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-orange-50 border border-orange-200 hover:bg-orange-100 text-orange-700 text-[11px] font-bold transition-colors"
             >
-              <Navigation className="w-3.5 h-3.5" />
+              <Navigation className="w-3 h-3" />
               <span>Directions</span>
-              <ExternalLink className="w-3 h-3 opacity-80" />
+              <ExternalLink className="w-2.5 h-2.5 opacity-80" />
             </a>
           </div>
-        </div>
-      </div>
 
-      {/* Far Distance Caution Banner (if > 2 km) */}
-      {distanceKm !== undefined && distanceKm > 2.0 && (
-        <div
-          className={`border-b px-3 sm:px-8 py-2.5 text-xs ${
-            distanceKm <= 4.0
-              ? 'bg-amber-50/90 border-amber-200 text-amber-900'
-              : 'bg-rose-50/90 border-rose-200 text-rose-900'
-          }`}
-        >
-          <div className="max-w-6xl mx-auto flex items-center gap-2">
-            {distanceKm <= 4.0 ? (
-              <Bike className="w-4 h-4 text-amber-600 flex-shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0" />
-            )}
-            <p className="leading-snug">
-              {distanceKm <= 4.0 ? (
-                <span>
-                  <strong>Pickup Notice ({distanceKm} km away):</strong> This counter is outside your 2 km local walking zone. Recommended for pickup via <strong>Bike or Car</strong>.
+          {/* Far Distance Inline Tag (if > 2 km) */}
+          {distanceKm !== undefined && distanceKm > PRIMARY_NEARBY_RADIUS_KM && (
+            <div
+              className={`rounded-xl px-3 py-2 text-[11px] flex items-center justify-between gap-2 border ${
+                distanceKm <= MAX_VISIBLE_RADIUS_KM
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {distanceKm <= MAX_VISIBLE_RADIUS_KM ? (
+                  <Bike className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-600 flex-shrink-0" />
+                )}
+                <span className="truncate font-semibold">
+                  {distanceKm <= MAX_VISIBLE_RADIUS_KM
+                    ? `Far away (${distanceKm.toFixed(1)} km) • Extra time or distance charges may apply`
+                    : `Beyond 3 km delivery/pickup range (${distanceKm.toFixed(1)} km)`}
                 </span>
-              ) : (
-                <span>
-                  <strong>Distance Limit ({distanceKm} km away):</strong> This counter exceeds the standard 4 km pickup limit. Please choose a closer counter for quick pickup.
-                </span>
+              </div>
+              {distanceKm <= MAX_VISIBLE_RADIUS_KM && (
+                <button
+                  type="button"
+                  onClick={() => setIsFarNoticeDismissed(false)}
+                  className="font-bold underline flex-shrink-0 cursor-pointer"
+                >
+                  Details
+                </button>
               )}
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <div className="max-w-6xl mx-auto px-3 sm:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6 overflow-x-hidden min-w-0">
-        {/* Search & Category Filter */}
-        <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 items-stretch sm:items-center justify-between">
-          <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search items in this menu..."
-              className="w-full pl-10 pr-4 py-2 sm:py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500"
-            />
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-            {/* Veg Toggle */}
-            <button
-              onClick={() => setOnlyVeg(!onlyVeg)}
-              className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl border text-xs font-bold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                onlyVeg
-                  ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-600 flex-shrink-0" />
-              <span>Pure Veg Only</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Category Filter Pills */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 w-full min-w-0 py-0.5">
-          <button
-            onClick={() => setSelectedCategory('all')}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 ${
-              selectedCategory === 'all'
-                ? 'bg-orange-500 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            All Items ({menuItems.length})
-          </button>
-          {availableCategories.map((cat) => (
-            <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex-shrink-0 ${
-                selectedCategory === cat.id
-                  ? 'bg-orange-500 text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              {cat.name}
-            </button>
-          ))}
-        </div>
-
-        {/* Menu Items Grid */}
-        <div>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-              <Utensils className="w-4 h-4 text-orange-500" />
-              Menu Items ({filteredItems.length})
-            </h2>
-          </div>
-
-          {filteredItems.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-              {filteredItems.map((item) => (
-                <MenuItemCard key={item.id} item={item} shop={shop} />
-              ))}
             </div>
-          ) : (
-            <div className="py-12 text-center bg-white rounded-2xl border border-slate-200/80 p-8">
-              <p className="text-xs font-semibold text-slate-500">
-                No items found matching your filters.
-              </p>
-            </div>
+          )}
+
+          {/* Zomato-Style Single Offers Strip (STRICTLY shown only if shop has real active offers) */}
+          {primaryOffer && (
+            <button
+              type="button"
+              onClick={() => setIsOffersSheetOpen(true)}
+              className="w-full pt-2.5 border-t border-slate-100 flex items-center justify-between gap-3 text-left group cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {primaryOffer.offerType === 'FREE_DELIVERY' ? (
+                  <Bike className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                ) : primaryOffer.offerType === 'FESTIVAL_SPECIAL' ? (
+                  <Sparkles className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                ) : (
+                  <BadgePercent className="w-4 h-4 text-blue-600 flex-shrink-0" />
+                )}
+                <span className="text-xs sm:text-sm font-extrabold text-slate-800 truncate group-hover:text-orange-600 transition-colors">
+                  {primaryOffer.title}
+                </span>
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 group-hover:text-slate-800 flex-shrink-0">
+                <span>
+                  {offers.length} {offers.length === 1 ? 'offer' : 'offers'}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </span>
+            </button>
           )}
         </div>
       </div>
+
+      {/* Compact Filter Chips Row (No inline menu search input!) */}
+      <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-3.5 pb-1">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <button
+            type="button"
+            onClick={() => setOnlyVeg((v) => !v)}
+            className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 cursor-pointer ${
+              onlyVeg
+                ? 'bg-emerald-50 border-emerald-500 text-emerald-800 shadow-2xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-600" />
+            <span>{onlyVeg ? 'Veg only ×' : 'Hide non-veg'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOnlyBestseller((v) => !v)}
+            className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 cursor-pointer ${
+              onlyBestseller
+                ? 'bg-orange-50 border-orange-500 text-orange-800 shadow-2xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span>{onlyBestseller ? 'Recommended ×' : 'Recommended'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Zomato-Style Grouped Collapsible Accordion Sections */}
+      <div className="max-w-5xl mx-auto px-4 sm:px-8 pt-2 space-y-3">
+        {menuSections.length > 0 ? (
+          menuSections.map((section) => {
+            const isCollapsed = Boolean(collapsedSections[section.id]);
+            return (
+              <section
+                key={section.id}
+                className="bg-white rounded-2xl border border-slate-200/85 shadow-2xs overflow-hidden"
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleSection(section.id)}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
+                  aria-expanded={!isCollapsed}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="text-sm sm:text-base font-black text-slate-900 tracking-tight truncate">
+                      {section.title}
+                    </h2>
+                    {section.badge && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold flex-shrink-0">
+                        {section.badge}
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold text-slate-400 flex-shrink-0">
+                      ({section.items.length})
+                    </span>
+                  </div>
+                  <span className="text-slate-500 flex-shrink-0">
+                    {isCollapsed ? <ChevronDown className="w-4.5 h-4.5" /> : <ChevronUp className="w-4.5 h-4.5" />}
+                  </span>
+                </button>
+
+                {!isCollapsed && (
+                  <div className="px-3.5 pb-4 pt-1 border-t border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {section.items.map((item) => (
+                      <MenuItemCard key={`${section.id}-${item.id}`} item={item} shop={shop} />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })
+        ) : (
+          <div className="py-14 text-center bg-white rounded-2xl border border-slate-200/80 p-8">
+            <p className="text-xs font-semibold text-slate-500">
+              {menuItems.length === 0
+                ? 'This stall has not added menu items yet.'
+                : 'No items match your active filters.'}
+            </p>
+            {(onlyVeg || onlyBestseller) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyVeg(false);
+                  setOnlyBestseller(false);
+                }}
+                className="mt-3 px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Far-Distance Notice Bottom Sheet (2–3 km range) */}
+      <FarDistanceNoticeModal
+        isOpen={isFarAwayNoticeVisible}
+        distanceKm={distanceKm ?? 0}
+        shopName={shop.name}
+        onDismiss={() => setIsFarNoticeDismissed(true)}
+      />
+
+      {/* Real Active Offers Bottom Sheet */}
+      <ShopOffersSheet
+        isOpen={isOffersSheetOpen}
+        shopName={shop.name}
+        offers={offers}
+        onClose={() => setIsOffersSheetOpen(false)}
+      />
     </div>
   );
 };

@@ -157,8 +157,8 @@ class SupabaseSyncService {
   public getOrdersByShop(shopId: string): Promise<Order[]> {
     return orderSync.getOrdersByShop(shopId);
   }
-  public getOrdersByCustomer(customerId: string, limit: number = 25): Promise<Order[]> {
-    return orderSync.getOrdersByCustomer(customerId, limit);
+  public getOrdersByCustomer(customerId: string, limit: number = 50, customerPhone?: string): Promise<Order[]> {
+    return orderSync.getOrdersByCustomer(customerId, limit, customerPhone);
   }
   public updateOrderStatus(
     orderId: string,

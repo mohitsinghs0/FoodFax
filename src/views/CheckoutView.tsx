@@ -3,8 +3,10 @@ import { useRouter } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { shopService } from '../services/shopService';
+import { offerService } from '../services/offerService';
 import { paymentService } from '../services/paymentService';
 import { orderService } from '../services/orderService';
+import { calculateCartPricing } from '../utils/cartOffers';
 import { 
   recordPlacedOrder, 
   sanitizeTextInput, 
@@ -18,7 +20,7 @@ import {
   PLATFORM_UPI_ID as CANONICAL_UPI_ID,
   PLATFORM_MERCHANT_NAME as CANONICAL_MERCHANT_NAME,
 } from '../utils/orderValidation';
-import { OrderType, PaymentMethod, Shop, UPIQRPayCreateResponse } from '../types';
+import { OrderType, PaymentMethod, Shop, ShopOffer, UPIQRPayCreateResponse } from '../types';
 import { 
   ArrowLeft, 
   ShieldCheck, 
@@ -59,6 +61,14 @@ export const CheckoutView: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [shopDetails, setShopDetails] = useState<Shop | null>(null);
+  const [shopOffers, setShopOffers] = useState<ShopOffer[]>([]);
+  const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined' ? sessionStorage.getItem('foodfax_applied_offer_code') : null;
+    } catch {
+      return null;
+    }
+  });
 
   // UPI Payment Gateway Modal State (UPIQRPay Connected to BharatPe Business)
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
@@ -119,13 +129,17 @@ export const CheckoutView: React.FC = () => {
 
   useEffect(() => {
     if (shopId) {
-      shopService.getShop(shopId).then((s) => {
+      Promise.all([
+        shopService.getShop(shopId),
+        offerService.getShopOffers(shopId).catch(() => []),
+      ]).then(([s, offersList]) => {
         if (s) {
           setShopDetails(s);
           if (s.isOnlinePaymentEnabled === false) {
             setPaymentMethod('CASH_AT_COUNTER');
           }
         }
+        setShopOffers(offersList || []);
       });
     }
   }, [shopId]);
@@ -271,7 +285,11 @@ export const CheckoutView: React.FC = () => {
     );
   }
 
-  const grandTotal = subtotal;
+  const cartPricing = calculateCartPricing(subtotal, shopDetails, shopOffers, {
+    orderType,
+    couponCode: appliedCouponCode,
+  });
+  const grandTotal = cartPricing.grandTotal;
 
   // Online UPI is enabled via UPIQRPay (connected to BharatPe Business)
   const shopHasUpi = shopDetails ? shopDetails.isOnlinePaymentEnabled !== false : true;

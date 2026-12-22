@@ -259,48 +259,52 @@ export const orderSync = {
     }
   },
 
-  async getOrdersByCustomer(customerId: string, limit: number = 25): Promise<Order[]> {
+  async getOrdersByCustomer(
+    customerId: string,
+    limit: number = 50,
+    customerPhone?: string
+  ): Promise<Order[]> {
     startSync();
     try {
-      const liveShopsPromise = shopSync.isShopsCacheFresh()
-        ? Promise.resolve(shopSync.getCachedShopsSnapshot() || [])
-        : shopSync.getShops(true);
+      const safeCustomerId = String(customerId || '').replace(/[^A-Za-z0-9_-]/g, '');
+      const phoneDigits = String(customerPhone || '').replace(/\D/g, '').slice(-10);
 
-      const [primaryRes, liveShops] = await Promise.all([
-        supabase
-          .from('orders')
-          .select(`${ORDER_COLUMNS}, order_items(id, menu_item_id, name, price, quantity, is_veg)`)
-          .eq('customer_id', customerId)
-          .order('created_at', { ascending: false })
-          .limit(limit),
-        liveShopsPromise,
-      ]);
-
-      const validShopSet = new Set<string>();
-      for (const s of liveShops) {
-        if (s.id) validShopSet.add(String(s.id).trim().toLowerCase());
-        if (s.slug) validShopSet.add(String(s.slug).trim().toLowerCase());
+      const orFilters: string[] = [];
+      if (safeCustomerId) {
+        orFilters.push(`customer_id.eq.${safeCustomerId}`);
+      }
+      if (phoneDigits.length === 10) {
+        orFilters.push(`customer_phone.ilike.%${phoneDigits}`);
       }
 
-      let rawOrders: Order[] = [];
+      if (orFilters.length === 0) {
+        return [];
+      }
+
+      const orClause = orFilters.join(',');
+      const primaryRes = await supabase
+        .from('orders')
+        .select(`${ORDER_COLUMNS}, order_items(id, menu_item_id, name, price, quantity, is_veg)`)
+        .or(orClause)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+
       if (!primaryRes.error && primaryRes.data) {
-        rawOrders = primaryRes.data.map(normalizeOrderDoc);
-      } else {
-        const { data: fallbackData } = await supabase
-          .from('orders')
-          .select(ORDER_COLUMNS)
-          .eq('customer_id', customerId)
-          .order('created_at', { ascending: false })
-          .limit(limit);
-        if (fallbackData) {
-          rawOrders = fallbackData.map(normalizeOrderDoc);
-        }
+        return primaryRes.data.map(normalizeOrderDoc);
       }
 
-      return rawOrders.filter((o) => {
-        const sid = String(o.shopId || '').trim().toLowerCase();
-        return Boolean(sid && validShopSet.has(sid));
-      });
+      const { data: fallbackData } = await supabase
+        .from('orders')
+        .select(ORDER_COLUMNS)
+        .or(orClause)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+
+      if (fallbackData) {
+        return fallbackData.map(normalizeOrderDoc);
+      }
+
+      return [];
     } catch (err) {
       console.warn('[Supabase] Error getting customer orders:', err);
       return [];

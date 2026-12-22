@@ -174,85 +174,83 @@ export const orderService = {
     }
   },
 
-  async getCustomerOrders(customerId?: string): Promise<Order[]> {
+  async getCustomerOrders(customerId?: string, customerPhone?: string): Promise<Order[]> {
     await new Promise((r) => setTimeout(r, 40));
 
-    // Determine current user ID if not provided
+    // Determine current user ID and phone if not provided
     let effectiveCustomerId = customerId;
-    if (!effectiveCustomerId) {
+    let effectiveCustomerPhone = customerPhone;
+    if (!effectiveCustomerId || !effectiveCustomerPhone) {
       try {
         const stored = localStorage.getItem('foodflow_auth_user');
         if (stored) {
           const u = JSON.parse(stored);
-          effectiveCustomerId = u?.id;
+          if (!effectiveCustomerId) effectiveCustomerId = u?.id;
+          if (!effectiveCustomerPhone) effectiveCustomerPhone = u?.phone;
         }
       } catch {
         // fallback
       }
     }
 
-    if (!effectiveCustomerId) {
+    const phoneDigits = String(effectiveCustomerPhone || '').replace(/\D/g, '').slice(-10);
+
+    if (!effectiveCustomerId && phoneDigits.length !== 10) {
       return [];
     }
 
-    // Fetch live customer orders and live shops in parallel so orders from deleted shops are excluded
+    const isOrderForThisCustomer = (o: Order): boolean => {
+      if (effectiveCustomerId && o.customerId && o.customerId === effectiveCustomerId) {
+        return true;
+      }
+      if (phoneDigits.length === 10 && o.customerPhone) {
+        const orderPhoneDigits = String(o.customerPhone).replace(/\D/g, '').slice(-10);
+        if (orderPhoneDigits === phoneDigits) return true;
+      }
+      return false;
+    };
+
+    const isValidCustomerReceipt = (o: Order): boolean => {
+      if (!o || !o.id || o.isDemo || MOCK_ORDER_IDS.has(o.id)) return false;
+      const rawShopId = String(o.shopId || '').trim();
+      if (!rawShopId || MOCK_SHOP_IDS.has(rawShopId)) return false;
+      // Only hide truly abandoned online attempts that never got a UTR / verification
+      if (o.paymentMethod === 'PAY_ONLINE' && o.paymentStatus === 'PENDING' && !o.utrNumber) {
+        return false;
+      }
+      return true;
+    };
+
+    // Fetch live customer orders without dropping historical receipts when a shop is temporarily paused/closed
     let remoteOrders: Order[] = [];
     let remoteFetchSucceeded = false;
-    let validShopIds: Set<string> | null = null;
 
     try {
-      const [fetchedOrders, fetchedShopIds] = await Promise.all([
-        firestoreSync.getOrdersByCustomer(effectiveCustomerId),
-        this.getValidLiveShopIdSet(),
-      ]);
-      remoteOrders = fetchedOrders;
-      validShopIds = fetchedShopIds;
+      remoteOrders = await firestoreSync.getOrdersByCustomer(
+        effectiveCustomerId || '',
+        50,
+        phoneDigits.length === 10 ? phoneDigits : undefined
+      );
       remoteFetchSucceeded = true;
     } catch {
-      validShopIds = await this.getValidLiveShopIdSet();
-    }
-
-    const storedOrders = this.getStoredOrders();
-
-    // Purge any stored orders whose shop was deleted from the database
-    if (validShopIds !== null) {
-      const prunedStored = storedOrders.filter((o) => {
-        if (!this.isOrderValidAndFromLiveShop(o, validShopIds)) return false;
-        // If remote fetch succeeded for this customer, only keep local orders that exist in remote
-        // OR were created in the last 15 seconds (in-flight creation)
-        if (remoteFetchSucceeded && o.customerId === effectiveCustomerId) {
-          const existsInRemote = remoteOrders.some((ro) => ro.id === o.id);
-          const ageMs = Date.now() - new Date(o.createdAt || 0).getTime();
-          if (!existsInRemote && ageMs > 15000) {
-            return false;
-          }
-        }
-        return true;
-      });
-      if (prunedStored.length !== storedOrders.length) {
-        this.saveOrders(prunedStored);
-      }
+      remoteFetchSucceeded = false;
     }
 
     const localOrders = this.getStoredOrders().filter(
-      (o) =>
-        o.customerId === effectiveCustomerId &&
-        this.isOrderValidAndFromLiveShop(o, validShopIds) &&
-        // Never treat unconfirmed/unpaid online payment attempts as valid customer orders
-        !(o.paymentMethod === 'PAY_ONLINE' && o.paymentStatus === 'PENDING')
+      (o) => isOrderForThisCustomer(o) && isValidCustomerReceipt(o)
     );
 
     const orderMap = new Map<string, Order>();
-    // Only seed from localOrders if remote fetch failed or order is brand-new in-flight
+    // Seed from local cache when offline/demo or when order is in-flight or remote doesn't cover it
     localOrders.forEach((o) => {
       const ageMs = Date.now() - new Date(o.createdAt || 0).getTime();
-      if (!isSupabaseConfigured || !remoteFetchSucceeded || ageMs <= 15000) {
+      if (!isSupabaseConfigured || !remoteFetchSucceeded || ageMs <= 60000 || !remoteOrders.some((ro) => ro.id === o.id)) {
         orderMap.set(o.id, o);
       }
     });
 
     remoteOrders.forEach((o) => {
-      if (this.isOrderValidAndFromLiveShop(o, validShopIds)) {
+      if (isValidCustomerReceipt(o)) {
         const existing = orderMap.get(o.id) || localOrders.find((lo) => lo.id === o.id);
         orderMap.set(o.id, {
           ...existing,

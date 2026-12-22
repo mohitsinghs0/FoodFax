@@ -93,7 +93,46 @@ export const INDIAN_CITIES: CityPreset[] = [
   },
 ];
 
-export const DEFAULT_NEARBY_RADIUS_KM = 15.0;
+export const PRIMARY_NEARBY_RADIUS_KM = 2.0;
+export const MAX_VISIBLE_RADIUS_KM = 3.0;
+export const DEFAULT_NEARBY_RADIUS_KM = MAX_VISIBLE_RADIUS_KM;
+
+export interface RadiusBuckets<T> {
+  within2Km: T[];
+  between2And3Km: T[];
+  visible: T[];
+}
+
+/**
+ * Splits items with a computed distance into:
+ * - within2Km: distance <= 2.0 km (primary nearby zone)
+ * - between2And3Km: 2.0 < distance <= 3.0 km (extended visible zone)
+ * Items strictly beyond 3.0 km are excluded.
+ */
+export function bucketByShopRadius<T extends { calculatedDistance?: number; location?: { distanceKm?: number } }>(
+  items: T[],
+  primaryKm: number = PRIMARY_NEARBY_RADIUS_KM,
+  maxKm: number = MAX_VISIBLE_RADIUS_KM
+): RadiusBuckets<T> {
+  const within2Km: T[] = [];
+  const between2And3Km: T[] = [];
+
+  for (const item of items) {
+    const dist = item.calculatedDistance ?? item.location?.distanceKm ?? 999;
+    if (!Number.isFinite(dist) || dist > maxKm) continue;
+    if (dist <= primaryKm) {
+      within2Km.push(item);
+    } else {
+      between2And3Km.push(item);
+    }
+  }
+
+  return {
+    within2Km,
+    between2And3Km,
+    visible: [...within2Km, ...between2And3Km],
+  };
+}
 
 /**
  * Calculates distance in kilometers between two lat/long points using the Haversine formula.
