@@ -28,10 +28,18 @@ export const ShopsView: React.FC = () => {
 
   const [shops, setShops] = useState<Shop[]>(() => {
     try {
-      return shopService.getStoredShops(true);
-    } catch {
-      return [];
-    }
+      const raw = localStorage.getItem('foodfax_active_location');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p.confirmed && p.latitude && p.longitude && Math.abs(p.latitude) > 0.01) {
+          return shopService.getStoredShops(true);
+        }
+      }
+      if (currentUser?.latitude && currentUser?.longitude) {
+        return shopService.getStoredShops(true);
+      }
+    } catch {}
+    return [];
   });
   const [loading, setLoading] = useState(false);
   const [selectedStallType, setSelectedStallType] = useState<string>('All');
@@ -43,7 +51,24 @@ export const ShopsView: React.FC = () => {
     const loadShops = async () => {
       setLoading(true);
       try {
-        const loaded = await shopService.getNearbyShops(undefined, undefined, undefined, true);
+        let userCoords: { latitude: number; longitude: number } | undefined;
+        try {
+          const raw = localStorage.getItem('foodfax_active_location');
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p.confirmed && p.latitude && p.longitude && Math.abs(p.latitude) > 0.01) {
+              userCoords = { latitude: p.latitude, longitude: p.longitude };
+            }
+          }
+        } catch {}
+        if (!userCoords && currentUser?.latitude && currentUser?.longitude) {
+          userCoords = { latitude: currentUser.latitude, longitude: currentUser.longitude };
+        }
+        if (!userCoords) {
+          setShops([]);
+          return;
+        }
+        const loaded = await shopService.getNearbyShops(undefined, undefined, userCoords, true);
         setShops(loaded);
       } catch (err) {
         console.error('Failed to load shops:', err);
@@ -53,15 +78,27 @@ export const ShopsView: React.FC = () => {
     };
     loadShops();
 
-    // Live subscription: removes stall if deleted from database
+    // Live subscription: removes stall if deleted from database (only once location is confirmed)
     const unsubscribe = shopService.subscribeToShops((updated) => {
-      setShops(updated);
+      let hasCoords = Boolean(currentUser?.latitude && currentUser?.longitude);
+      if (!hasCoords) {
+        try {
+          const raw = localStorage.getItem('foodfax_active_location');
+          if (raw) {
+            const p = JSON.parse(raw);
+            hasCoords = Boolean(p.confirmed && p.latitude && p.longitude && Math.abs(p.latitude) > 0.01);
+          }
+        } catch {}
+      }
+      if (hasCoords) {
+        setShops(updated);
+      }
     });
 
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [currentUser?.latitude, currentUser?.longitude]);
 
   const filteredShops = useMemo(() => {
     const matching = shops.filter((s) => {

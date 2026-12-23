@@ -122,7 +122,7 @@ export interface Cart {
   shopImage?: string;
 }
 
-export type OrderType = 'TAKEAWAY' | 'DINE_IN';
+export type OrderType = 'TAKEAWAY' | 'DINE_IN' | 'DELIVERY';
 
 export type PaymentMethod = 'CASH_AT_COUNTER' | 'PAY_ONLINE';
 export type PaymentMode = PaymentMethod;
@@ -167,6 +167,13 @@ export interface Order {
   tokenNumber: string; // e.g. "#142"
   orderType: OrderType;
   tableNumber?: string;
+  deliveryAddress?: string;
+  deliveryLandmark?: string;
+  deliveryOtp?: string;
+  deliveryStatus?: 'WAITING_RIDER' | 'ASSIGNED' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | string;
+  riderId?: string;
+  riderName?: string;
+  riderPhone?: string;
   paymentMethod: PaymentMethod;
   paymentMode?: PaymentMode;
   paymentStatus: PaymentStatus;
@@ -270,6 +277,40 @@ export interface UserProfile {
 
 export type UserRole = 'customer' | 'owner' | 'admin';
 
+export type AddressLabelType = 'Home' | 'Work' | 'Other' | string;
+
+export interface SavedAddress {
+  id: string;
+  label: AddressLabelType;
+  flatNumber: string;
+  buildingStreet?: string;
+  area: string;
+  fullAddress: string;
+  city: string;
+  pincode?: string;
+  latitude: number;
+  longitude: number;
+  receiverName: string;
+  receiverPhone: string;
+  useAccountDetails: boolean;
+  instructions?: string;
+  photoUrl?: string;
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RecentLocation {
+  id: string;
+  area: string;
+  fullAddress: string;
+  city: string;
+  pincode?: string;
+  latitude: number;
+  longitude: number;
+  searchedAt: string;
+}
+
 export interface AuthUser {
   id: string;
   fullName: string;
@@ -283,6 +324,10 @@ export interface AuthUser {
   longitude?: number;
   area?: string;
   city?: string;
+  address?: string;
+  pincode?: string;
+  savedAddresses?: SavedAddress[];
+  recentLocations?: RecentLocation[];
   photoUrl?: string;
   avatarUrl?: string;
   profileCompleted?: boolean;

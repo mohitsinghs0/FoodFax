@@ -800,6 +800,8 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
           <span className="font-semibold text-slate-600 px-2 py-0.5 rounded-md bg-slate-100">
             {order.orderType === 'DINE_IN'
               ? `Dine-in (${order.tableNumber || 'Table assigned'})`
+              : order.orderType === 'DELIVERY'
+              ? 'Home Delivery'
               : 'Takeaway Parcel'}
           </span>
           <span className="text-slate-300">•</span>
@@ -827,6 +829,61 @@ export const LiveOrderTracker: React.FC<LiveOrderTrackerProps> = ({ orderId }) =
               : '⏳ UPI UTR Verifying...'}
           </span>
         </div>
+
+        {/* Home Delivery Info & 4-Digit Rider Handover PIN (shown only for DELIVERY orders) */}
+        {order.orderType === 'DELIVERY' && (
+          <div className="relative z-10 mt-3 p-3.5 rounded-2xl bg-emerald-50/80 border border-emerald-200 text-left space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-700" />
+                Home Delivery Details
+              </span>
+              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800">
+                {order.deliveryStatus === 'OUT_FOR_DELIVERY'
+                  ? 'Out for Delivery'
+                  : order.deliveryStatus === 'DELIVERED'
+                  ? 'Delivered'
+                  : order.deliveryStatus === 'ASSIGNED'
+                  ? 'Rider Assigned'
+                  : 'Waiting for Rider'}
+              </span>
+            </div>
+
+            {order.deliveryAddress && (
+              <p className="text-xs font-semibold text-slate-800 leading-snug">
+                {order.deliveryAddress}
+                {order.deliveryLandmark ? ` (${order.deliveryLandmark})` : ''}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-emerald-200/70 flex-wrap">
+              <div className="text-[11px] text-emerald-900 font-semibold">
+                {order.riderName ? (
+                  <span>
+                    Rider: <strong>{order.riderName}</strong>
+                  </span>
+                ) : (
+                  <span>Local delivery rider will be assigned when food is ready.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {order.riderPhone && (
+                  <a
+                    href={`tel:${order.riderPhone}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-bold hover:bg-emerald-100"
+                  >
+                    <Phone className="w-3 h-3" />
+                    Call Rider
+                  </a>
+                )}
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-mono font-black">
+                  PIN: {order.deliveryOtp || pickupPin}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Quick Toolbar */}
         <div className="relative z-10 mt-4 grid grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 w-full">

@@ -17,7 +17,9 @@ import {
 import { Shop, ShopCategory, Order } from '../types';
 import { ShopCard } from '../components/shop/ShopCard';
 import { LocationConsentModal } from '../components/common/LocationConsentModal';
+import { LocationPickerModal, ActiveLocationSelection } from '../components/common/LocationPickerModal';
 import { ImmersiveHeroStage } from '../components/home/ImmersiveHeroStage';
+import { addressService } from '../services/addressService';
 import { 
   Search, 
   QrCode, 
@@ -344,32 +346,62 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const heroAutoplayRef = useRef<NodeJS.Timeout | null>(null);
 
-  // Active Location State (LocalStorage backed)
+  // Active Location State (LocalStorage backed; NO hardcoded Naigaon East default for new users)
+  const [hasConfirmedLocation, setHasConfirmedLocation] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('foodfax_active_location');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return Boolean(parsed.confirmed && parsed.latitude && parsed.longitude && Math.abs(parsed.latitude) > 0.01);
+      }
+    } catch {}
+    if (currentUser?.latitude && currentUser?.longitude && currentUser?.area) {
+      return true;
+    }
+    return false;
+  });
+
   const [activeLocation, setActiveLocation] = useState<{
     latitude: number;
     longitude: number;
     area: string;
     city: string;
+    mode?: 'live' | 'locked';
+    confirmed?: boolean;
+    addressId?: string;
   }>(() => {
     try {
       const saved = localStorage.getItem('foodfax_active_location');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.latitude && parsed.longitude && !parsed.area?.includes('Andheri')) {
+        if (parsed.confirmed && parsed.latitude && parsed.longitude && Math.abs(parsed.latitude) > 0.01) {
           return parsed;
         }
       }
     } catch {}
+    if (currentUser?.latitude && currentUser?.longitude && currentUser?.area) {
+      return {
+        latitude: currentUser.latitude,
+        longitude: currentUser.longitude,
+        area: currentUser.area,
+        city: currentUser.city || '',
+        mode: 'locked',
+        confirmed: true,
+      };
+    }
     return {
-      latitude: currentUser?.latitude || DEFAULT_CUSTOMER_LOCATION.latitude,
-      longitude: currentUser?.longitude || DEFAULT_CUSTOMER_LOCATION.longitude,
-      area: currentUser?.area && !currentUser.area.includes('Andheri') ? currentUser.area : DEFAULT_CUSTOMER_LOCATION.area,
-      city: currentUser?.city && !currentUser.city.includes('Andheri') ? currentUser.city : DEFAULT_CUSTOMER_LOCATION.city,
+      latitude: 0,
+      longitude: 0,
+      area: '',
+      city: '',
+      mode: 'live',
+      confirmed: false,
     };
   });
 
   const [isCityModalOpen, setIsCityModalOpen] = useState(false);
-  const [isLocationConsentOpen, setIsLocationConsentOpen] = useState(false);
+  const [isLocationConsentOpen, setIsLocationConsentOpen] = useState(() => !hasConfirmedLocation);
+  const [movedDistanceKm, setMovedDistanceKm] = useState<number | null>(null);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsMessage, setGpsMessage] = useState<string | null>(null);
 
@@ -384,13 +416,55 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
     return () => window.removeEventListener('foodfax:open-location-modal', handleOpenModal);
   }, []);
 
-  // Persist active location to localStorage & notify Header
+  // Persist confirmed active location to localStorage & notify Header (never persist unconfirmed defaults)
   useEffect(() => {
+    if (!activeLocation.confirmed || !activeLocation.latitude || !activeLocation.longitude) {
+      return;
+    }
     try {
       localStorage.setItem('foodfax_active_location', JSON.stringify(activeLocation));
       window.dispatchEvent(new CustomEvent('foodfax:location-changed', { detail: activeLocation }));
     } catch {}
   }, [activeLocation]);
+
+  // Passive travelling-user drift check (only when user already granted GPS & mode is live)
+  useEffect(() => {
+    if (!hasConfirmedLocation || activeLocation.mode === 'locked') {
+      setMovedDistanceKm(null);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.permissions || !navigator.geolocation) {
+      return;
+    }
+
+    let cancelled = false;
+    navigator.permissions
+      .query({ name: 'geolocation' as PermissionName })
+      .then((perm) => {
+        if (cancelled || perm.state !== 'granted') return;
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (cancelled) return;
+            const drift = calculateDistanceKm(
+              activeLocation.latitude,
+              activeLocation.longitude,
+              pos.coords.latitude,
+              pos.coords.longitude
+            );
+            if (Number.isFinite(drift) && drift >= 0.5) {
+              setMovedDistanceKm(drift);
+            }
+          },
+          () => {},
+          { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasConfirmedLocation, activeLocation.mode, activeLocation.latitude, activeLocation.longitude]);
 
   // Promotional Hero Banner Auto-Play
   useEffect(() => {
@@ -407,24 +481,29 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
   useEffect(() => {
     let isMounted = true;
     const fetchData = () => {
-      // 1. Fetch shops asynchronously - updates UI as soon as available
-      shopService.getNearbyShops(
-        undefined,
-        undefined,
-        {
-          latitude: activeLocation.latitude,
-          longitude: activeLocation.longitude,
-        },
-        isRealUser
-      ).then((allShops) => {
-        if (isMounted) {
-          setShops(allShops || []);
-        }
-      }).catch((err) => {
-        console.warn('Error fetching nearby shops:', err);
-      }).finally(() => {
-        if (isMounted) setLoading(false);
-      });
+      // 1. Fetch shops only once the user has confirmed a real location
+      if (hasConfirmedLocation && activeLocation.latitude && activeLocation.longitude) {
+        shopService.getNearbyShops(
+          undefined,
+          undefined,
+          {
+            latitude: activeLocation.latitude,
+            longitude: activeLocation.longitude,
+          },
+          isRealUser
+        ).then((allShops) => {
+          if (isMounted) {
+            setShops(allShops || []);
+          }
+        }).catch((err) => {
+          console.warn('Error fetching nearby shops:', err);
+        }).finally(() => {
+          if (isMounted) setLoading(false);
+        });
+      } else {
+        setShops([]);
+        setLoading(false);
+      }
 
       // 2. Fetch categories asynchronously
       shopService.getCategories().then((cats) => {
@@ -495,7 +574,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
     return () => {
       isMounted = false;
     };
-  }, [activeLocation.latitude, activeLocation.longitude, currentUser?.id, isRealUser]);
+  }, [hasConfirmedLocation, activeLocation.latitude, activeLocation.longitude, currentUser?.id, isRealUser]);
 
   // Subscribe to live shop updates once on mount
   useEffect(() => {
@@ -521,22 +600,24 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
     setSavedShopIds(shopService.getSavedShopIds());
   };
 
-  const handleSelectCityPreset = (city: CityPreset) => {
+  const handleSelectLocation = (loc: ActiveLocationSelection) => {
     setActiveLocation({
-      latitude: city.latitude,
-      longitude: city.longitude,
-      area: city.popularArea,
-      city: city.name,
+      latitude: loc.latitude,
+      longitude: loc.longitude,
+      area: loc.area,
+      city: loc.city,
+      mode: loc.mode,
+      confirmed: true,
+      addressId: loc.addressId,
     });
+    setHasConfirmedLocation(true);
+    setMovedDistanceKm(null);
+    setIsLocationConsentOpen(false);
     setIsCityModalOpen(false);
     setDistanceFilter('all');
   };
 
-  // Pre-permission Explanatory Location Consent
-  const handleDetectGPS = () => {
-    setIsLocationConsentOpen(true);
-  };
-
+  // Pre-permission Explanatory Location Consent (direct GPS when triggered from picker button)
   const executeGpsDetection = async () => {
     setIsLocationConsentOpen(false);
     setGpsLoading(true);
@@ -573,15 +654,38 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
         longitude: coords.longitude,
         area: areaName,
         city: cityName,
+        mode: 'live' as const,
+        confirmed: true,
       };
       setActiveLocation(newLoc);
+      setHasConfirmedLocation(true);
+      setMovedDistanceKm(null);
       setGpsMessage(`Location set to ${areaName}, ${cityName}`);
+      void addressService
+        .loadUserLocationData(currentUser)
+        .then(({ recentLocations }) =>
+          addressService.recordRecentLocation(
+            currentUser,
+            {
+              area: areaName,
+              fullAddress: [areaName, cityName].filter(Boolean).join(', '),
+              city: cityName,
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+            },
+            recentLocations
+          )
+        )
+        .catch(() => {});
       setTimeout(() => {
         setIsCityModalOpen(false);
         setGpsMessage(null);
       }, 700);
     } catch (err: any) {
-      setGpsMessage(err?.message || 'Unable to access GPS.');
+      setGpsMessage(err?.message || 'Unable to access GPS. Please pick an area manually.');
+      if (!hasConfirmedLocation) {
+        setIsCityModalOpen(true);
+      }
     } finally {
       setGpsLoading(false);
     }
@@ -618,6 +722,9 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
 
   // Compute live shop distance and strictly limit visible shops to <= 3 km (0–2 km primary, 2–3 km extended)
   const processedShops = useMemo(() => {
+    if (!hasConfirmedLocation || !activeLocation.latitude || !activeLocation.longitude) {
+      return [];
+    }
     return shops
       .filter(shop => !isShopSuspendedOrKycPending(shop))
       .map(shop => {
@@ -634,7 +741,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
       })
       .filter(shop => shop.calculatedDistance <= MAX_VISIBLE_RADIUS_KM)
       .sort((a, b) => (a.calculatedDistance ?? 999) - (b.calculatedDistance ?? 999));
-  }, [shops, activeLocation.latitude, activeLocation.longitude]);
+  }, [shops, hasConfirmedLocation, activeLocation.latitude, activeLocation.longitude]);
 
   // Apply distance, category, and quick filter chips (never show shops beyond 3 km)
   const filteredShops = useMemo(() => {
@@ -797,6 +904,52 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
 
       {/* Main Page Body Container */}
       <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-6 sm:space-y-8 pt-4 sm:pt-6">
+
+        {/* Travelling-User Drift Pill */}
+        {movedDistanceKm !== null && (
+          <div className="rounded-2xl bg-sky-50 border border-sky-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-sky-950 shadow-2xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Navigation className="w-4 h-4 text-sky-600 flex-shrink-0" />
+              <span className="truncate font-semibold">
+                You moved ~{movedDistanceKm.toFixed(1)} km — refresh nearby stalls?
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                type="button"
+                onClick={executeGpsDetection}
+                className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold cursor-pointer"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveLocation((prev) => ({ ...prev, mode: 'locked' }));
+                  setMovedDistanceKm(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-800 font-bold cursor-pointer"
+              >
+                Lock Area
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Locked Area Indicator (for travelling users ordering ahead) */}
+        {hasConfirmedLocation && activeLocation.mode === 'locked' && (
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+            <MapPin className="w-3.5 h-3.5 text-amber-600" />
+            <span>Locked to {activeLocation.area}</span>
+            <button
+              type="button"
+              onClick={executeGpsDetection}
+              className="underline text-amber-700 hover:text-amber-950 ml-1 cursor-pointer"
+            >
+              Use live GPS
+            </button>
+          </div>
+        )}
         
         {/* ACTIVE LIVE ORDER TOKEN NOTIFICATION */}
         {currentUser && activeOrder && (
@@ -1236,110 +1389,31 @@ export const HomeView: React.FC<HomeViewProps> = ({ onOpenQRScanner }) => {
 
       </div>
 
-      {/* 11. CITY / LOCATION SELECTOR MODAL */}
-      {isCityModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-150 max-h-[85vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center">
-                  <MapPin className="w-5 h-5 text-orange-600" />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-base text-slate-900">
-                    Select Your Area / City
-                  </h3>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    Discover authentic street stalls nearby
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsCityModalOpen(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-                aria-label="Close location picker"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {/* 11. SELECT YOUR LOCATION / ADD NEW ADDRESS / MAP PIN POPUP MODAL */}
+      <LocationPickerModal
+        isOpen={isCityModalOpen}
+        canClose={hasConfirmedLocation}
+        currentUser={currentUser}
+        activeLocation={activeLocation}
+        gpsLoading={gpsLoading}
+        gpsMessage={gpsMessage}
+        onClose={() => setIsCityModalOpen(false)}
+        onTriggerGps={executeGpsDetection}
+        onSelectLocation={handleSelectLocation}
+        onRequireSignIn={() => {
+          setIsCityModalOpen(false);
+          navigate('/login?redirect=/');
+        }}
+      />
 
-            <div className="py-3.5 space-y-3 overflow-y-auto no-scrollbar">
-              {/* GPS Auto-Detect Button */}
-              <button
-                type="button"
-                onClick={handleDetectGPS}
-                disabled={gpsLoading}
-                className="w-full p-3.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between transition-colors shadow-2xs"
-              >
-                <div className="flex items-center gap-2.5">
-                  <Navigation className={`w-4 h-4 text-emerald-600 ${gpsLoading ? 'animate-spin' : ''}`} />
-                  <div className="text-left">
-                    <p className="font-extrabold">Use Current GPS Location</p>
-                    <p className="text-[11px] text-emerald-700/80 font-medium">
-                      High accuracy satellite lock (≤ 25m)
-                    </p>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-emerald-600" />
-              </button>
-
-              {gpsMessage && (
-                <p className="text-xs text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 font-semibold text-center">
-                  {gpsMessage}
-                </p>
-              )}
-
-              {/* City Presets Header */}
-              <div className="pt-2">
-                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 px-1">
-                  Popular Food Hubs
-                </span>
-              </div>
-
-              {/* City Presets List */}
-              <div className="space-y-1.5">
-                {INDIAN_CITIES.map((city) => {
-                  const isCurrent = activeLocation.city === city.name;
-                  return (
-                    <button
-                      key={city.id}
-                      type="button"
-                      onClick={() => handleSelectCityPreset(city)}
-                      className={`w-full p-3 rounded-2xl border text-left transition-all flex items-center justify-between ${
-                        isCurrent
-                          ? 'bg-orange-50 border-orange-300 text-orange-950 font-bold'
-                          : 'bg-white hover:bg-slate-50 border-slate-200/80 text-slate-800'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 pr-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-extrabold text-xs sm:text-sm">{city.name}</span>
-                          {isCurrent && (
-                            <span className="text-[9px] font-black bg-orange-600 text-white px-1.5 py-0.2 rounded-full">
-                              Active
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 font-medium truncate mt-0.5">
-                          {city.popularArea}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Pre-Permission Explanatory Location Consent Dialog */}
+      {/* Pre-Permission Explanatory Location Consent Dialog (Mandatory until set) */}
       <LocationConsentModal
         isOpen={isLocationConsentOpen}
+        mandatory={!hasConfirmedLocation}
         onAllow={executeGpsDetection}
-        onDeny={() => setIsLocationConsentOpen(false)}
+        onDeny={() => {
+          if (hasConfirmedLocation) setIsLocationConsentOpen(false);
+        }}
         onSelectManualCity={() => {
           setIsLocationConsentOpen(false);
           setIsCityModalOpen(true);

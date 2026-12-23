@@ -67,7 +67,17 @@ export const orderSync = {
       };
 
       // 1. Insert-only into orders table (strictly compliant with anon/authenticated INSERT RLS)
-      const { error: orderError } = await supabase.from('orders').insert(dbOrder);
+      const orderPayloadWithDelivery: Record<string, any> = {
+        ...dbOrder,
+        ...(order.deliveryAddress ? { delivery_address: order.deliveryAddress } : {}),
+        ...(order.deliveryLandmark ? { delivery_landmark: order.deliveryLandmark } : {}),
+      };
+      let { error: orderError } = await supabase.from('orders').insert(orderPayloadWithDelivery);
+      if (orderError && orderError.code === '42703') {
+        // Optional delivery columns not yet migrated on orders table — retry with base columns safely
+        const retry = await supabase.from('orders').insert(dbOrder);
+        orderError = retry.error;
+      }
       if (orderError && orderError.code !== '23505') {
         console.warn('[Supabase] Client direct order save returned error, attempting serverless fallback:', orderError);
         let fallbackSucceeded = false;

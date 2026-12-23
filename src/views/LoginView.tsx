@@ -2,8 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { useRouter } from '../context/RouterContext';
 import { useAuth } from '../context/AuthContext';
 import { validatePasswordFormat, validateEmailOrPhoneInput } from '../services/authService';
+import { FoodFaxLogo } from '../components/common/FoodFaxLogo';
 import { 
-  Store, 
   Lock, 
   Mail, 
   AlertCircle,
@@ -131,8 +131,8 @@ export const LoginView: React.FC = () => {
   return (
     <div className="py-8 px-4 sm:px-6 max-w-md mx-auto space-y-6">
       <div className="text-center space-y-2">
-        <div className="w-14 h-14 rounded-2xl bg-orange-500 text-white flex items-center justify-center mx-auto shadow-md shadow-orange-500/20">
-          <Store className="w-7 h-7" />
+        <div className="flex justify-center">
+          <FoodFaxLogo size="lg" />
         </div>
         <h1 className="text-2xl font-black text-slate-900 tracking-tight">
           Welcome to FoodFax

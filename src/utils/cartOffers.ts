@@ -76,16 +76,20 @@ export function calculateCartPricing(
   const nowMs = options?.nowMs ?? Date.now();
   const activeOffers = (Array.isArray(offers) ? offers : []).filter((o) => isOfferCurrentlyValid(o, nowMs));
 
+  const isDeliveryOrder = options?.orderType === 'DELIVERY';
   const hasFixedDelivery =
+    isDeliveryOrder &&
     shop?.acceptsDelivery &&
     shop?.deliveryFeeType === 'fixed' &&
     Number(shop?.deliveryFeeAmount || 0) > 0;
   const baseDeliveryFee = hasFixedDelivery ? roundMoney(Number(shop?.deliveryFeeAmount || 0)) : 0;
 
-  // Evaluate FREE_DELIVERY offers
-  const freeDeliveryOffers = activeOffers
-    .filter((o) => o.offerType === 'FREE_DELIVERY')
-    .sort((a, b) => Number(a.minOrderAmount || 0) - Number(b.minOrderAmount || 0));
+  // Evaluate FREE_DELIVERY offers only for delivery orders
+  const freeDeliveryOffers = isDeliveryOrder
+    ? activeOffers
+        .filter((o) => o.offerType === 'FREE_DELIVERY')
+        .sort((a, b) => Number(a.minOrderAmount || 0) - Number(b.minOrderAmount || 0))
+    : [];
 
   let appliedFreeDeliveryOffer: ShopOffer | null = null;
   let deliveryFee = baseDeliveryFee;

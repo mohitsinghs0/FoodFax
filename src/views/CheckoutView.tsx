@@ -6,6 +6,9 @@ import { shopService } from '../services/shopService';
 import { offerService } from '../services/offerService';
 import { paymentService } from '../services/paymentService';
 import { orderService } from '../services/orderService';
+import { addressService, formatAddressSummary } from '../services/addressService';
+import { LocationPickerModal } from '../components/common/LocationPickerModal';
+import { getBrowserLocation } from '../services/geoService';
 import { calculateCartPricing } from '../utils/cartOffers';
 import { 
   recordPlacedOrder, 
@@ -20,7 +23,7 @@ import {
   PLATFORM_UPI_ID as CANONICAL_UPI_ID,
   PLATFORM_MERCHANT_NAME as CANONICAL_MERCHANT_NAME,
 } from '../utils/orderValidation';
-import { OrderType, PaymentMethod, Shop, ShopOffer, UPIQRPayCreateResponse } from '../types';
+import { OrderType, PaymentMethod, SavedAddress, Shop, ShopOffer, UPIQRPayCreateResponse } from '../types';
 import { 
   ArrowLeft, 
   ShieldCheck, 
@@ -54,6 +57,33 @@ export const CheckoutView: React.FC = () => {
 
   const [orderType, setOrderType] = useState<OrderType>('TAKEAWAY');
   const [tableNumber, setTableNumber] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [deliveryLandmark, setDeliveryLandmark] = useState('');
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
+  const [addressModalView, setAddressModalView] = useState<'select' | 'form'>('select');
+  const [addressGpsLoading, setAddressGpsLoading] = useState(false);
+  const [addressGpsMessage, setAddressGpsMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    addressService
+      .loadUserLocationData(currentUser)
+      .then(({ savedAddresses: list }) => {
+        if (!active) return;
+        setSavedAddresses(list);
+        const def = list.find((a) => a.isDefault) || list[0];
+        if (def) {
+          setDeliveryAddress((prev) => prev || formatAddressSummary(def));
+          setDeliveryLandmark((prev) => prev || def.instructions || def.buildingStreet || '');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id]);
+  const [arrivalEta, setArrivalEta] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('PAY_ONLINE');
   const [instructions, setInstructions] = useState('');
   const [customerName, setCustomerName] = useState(currentUser?.fullName || currentUser?.name || '');
@@ -500,6 +530,16 @@ export const CheckoutView: React.FC = () => {
       setErrorMessage('Please enter your table number for Dine-In orders.');
       return false;
     }
+    if (orderType === 'DELIVERY') {
+      if (!shopDetails?.acceptsDelivery) {
+        setErrorMessage('This stall does not provide home delivery. Please choose Takeaway or Dine-In.');
+        return false;
+      }
+      if (!deliveryAddress.trim()) {
+        setErrorMessage('Please enter your complete delivery address.');
+        return false;
+      }
+    }
     if (!customerPhone.trim()) {
       setErrorMessage('Please enter your contact phone number.');
       return false;
@@ -530,7 +570,15 @@ export const CheckoutView: React.FC = () => {
     // Sanitize customer inputs with DOMPurify
     const safeCustomerName = sanitizeTextInput(customerName) || currentUser?.fullName || currentUser?.name || 'FoodFax Customer';
     const safeCustomerPhone = sanitizeTextInput(customerPhone) || currentUser?.phone || '';
-    const safeInstructions = instructions.trim() ? sanitizeTextInput(instructions) : undefined;
+    const safeDeliveryAddress = orderType === 'DELIVERY' && deliveryAddress.trim() ? sanitizeTextInput(deliveryAddress) : undefined;
+    const safeDeliveryLandmark = orderType === 'DELIVERY' && deliveryLandmark.trim() ? sanitizeTextInput(deliveryLandmark) : undefined;
+    const noteParts: string[] = [];
+    if (instructions.trim()) noteParts.push(sanitizeTextInput(instructions));
+    if (orderType !== 'DELIVERY' && arrivalEta) noteParts.push(`Arriving in ${arrivalEta}`);
+    if (safeDeliveryAddress) {
+      noteParts.push(`Deliver to: ${safeDeliveryAddress}${safeDeliveryLandmark ? ` (${safeDeliveryLandmark})` : ''}`);
+    }
+    const safeInstructions = noteParts.length > 0 ? noteParts.join(' • ') : undefined;
     const safeTableNumber = tableNumber.trim() ? sanitizeTextInput(tableNumber) : undefined;
 
     // If Cash at Counter: Immediately commit order and route to live tracker
@@ -560,6 +608,8 @@ export const CheckoutView: React.FC = () => {
           customerPhone: safeCustomerPhone,
           orderType,
           tableNumber: orderType === 'DINE_IN' ? safeTableNumber : undefined,
+          deliveryAddress: safeDeliveryAddress,
+          deliveryLandmark: safeDeliveryLandmark,
           paymentMethod: 'CASH_AT_COUNTER',
           items: orderItems,
           subtotal: orderSubtotal,
@@ -676,7 +726,15 @@ export const CheckoutView: React.FC = () => {
 
       const safeCustomerName = sanitizeTextInput(customerName) || currentUser?.fullName || currentUser?.name || 'FoodFax Customer';
       const safeCustomerPhone = sanitizeTextInput(customerPhone) || currentUser?.phone || '';
-      const safeInstructions = instructions.trim() ? sanitizeTextInput(instructions) : undefined;
+      const safeDeliveryAddress = orderType === 'DELIVERY' && deliveryAddress.trim() ? sanitizeTextInput(deliveryAddress) : undefined;
+      const safeDeliveryLandmark = orderType === 'DELIVERY' && deliveryLandmark.trim() ? sanitizeTextInput(deliveryLandmark) : undefined;
+      const noteParts: string[] = [];
+      if (instructions.trim()) noteParts.push(sanitizeTextInput(instructions));
+      if (orderType !== 'DELIVERY' && arrivalEta) noteParts.push(`Arriving in ${arrivalEta}`);
+      if (safeDeliveryAddress) {
+        noteParts.push(`Deliver to: ${safeDeliveryAddress}${safeDeliveryLandmark ? ` (${safeDeliveryLandmark})` : ''}`);
+      }
+      const safeInstructions = noteParts.length > 0 ? noteParts.join(' • ') : undefined;
       const safeTableNumber = tableNumber.trim() ? sanitizeTextInput(tableNumber) : undefined;
 
       // NOW AND ONLY NOW: Commit the verified order and clear the cart!
@@ -691,6 +749,8 @@ export const CheckoutView: React.FC = () => {
         customerPhone: safeCustomerPhone,
         orderType,
         tableNumber: orderType === 'DINE_IN' ? safeTableNumber : undefined,
+        deliveryAddress: safeDeliveryAddress,
+        deliveryLandmark: safeDeliveryLandmark,
         paymentMethod: 'PAY_ONLINE',
         paymentStatus: 'PENDING',
         utrNumber: utrString,
@@ -863,8 +923,15 @@ export const CheckoutView: React.FC = () => {
 
       {/* 1. Order Type Selection */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-5 shadow-2xs space-y-3">
-        <h2 className="font-bold text-sm text-slate-900">1. Select Order Type</h2>
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-bold text-sm text-slate-900">1. Select Order Type</h2>
+          {!shopDetails?.acceptsDelivery && (
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-50 text-orange-800 border border-orange-200">
+              Self-Pickup Only
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => setOrderType('TAKEAWAY')}
@@ -878,23 +945,55 @@ export const CheckoutView: React.FC = () => {
               <ShoppingBag className={`w-4 h-4 flex-shrink-0 ${orderType === 'TAKEAWAY' ? 'text-orange-600' : 'text-slate-500'}`} />
               <span className="font-bold text-xs sm:text-sm truncate">Takeaway / Parcel</span>
             </div>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight">Pick up at counter when ready</p>
+            <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight">Pick up at stall counter</p>
           </button>
 
           <button
             type="button"
+            disabled={shopDetails ? shopDetails.tableServiceAvailable === false : false}
             onClick={() => setOrderType('DINE_IN')}
-            className={`p-3 sm:p-3.5 rounded-xl border-2 text-left transition-all min-w-0 cursor-pointer ${
-              orderType === 'DINE_IN'
-                ? 'border-orange-500 bg-orange-50/40 text-orange-950 shadow-xs'
-                : 'border-slate-200 hover:border-slate-300 text-slate-700'
+            className={`p-3 sm:p-3.5 rounded-xl border-2 text-left transition-all min-w-0 ${
+              shopDetails && shopDetails.tableServiceAvailable === false
+                ? 'border-slate-100 bg-slate-50 text-slate-400 cursor-not-allowed opacity-70'
+                : orderType === 'DINE_IN'
+                ? 'border-orange-500 bg-orange-50/40 text-orange-950 shadow-xs cursor-pointer'
+                : 'border-slate-200 hover:border-slate-300 text-slate-700 cursor-pointer'
             }`}
           >
             <div className="flex items-center gap-1.5 sm:gap-2 mb-1 min-w-0">
               <Utensils className={`w-4 h-4 flex-shrink-0 ${orderType === 'DINE_IN' ? 'text-orange-600' : 'text-slate-500'}`} />
               <span className="font-bold text-xs sm:text-sm truncate">Dine-in Table</span>
             </div>
-            <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight">Served right to your table</p>
+            <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight">
+              {shopDetails && shopDetails.tableServiceAvailable === false
+                ? 'Not available at this stall'
+                : 'Served right to your table'}
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={!shopDetails?.acceptsDelivery}
+            onClick={() => shopDetails?.acceptsDelivery && setOrderType('DELIVERY')}
+            className={`p-3 sm:p-3.5 rounded-xl border-2 text-left transition-all min-w-0 ${
+              !shopDetails?.acceptsDelivery
+                ? 'border-slate-100 bg-slate-50 text-slate-400 cursor-not-allowed opacity-75'
+                : orderType === 'DELIVERY'
+                ? 'border-emerald-600 bg-emerald-50/50 text-emerald-950 shadow-xs cursor-pointer'
+                : 'border-slate-200 hover:border-slate-300 text-slate-700 cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 sm:gap-2 mb-1 min-w-0">
+              <CreditCard className={`w-4 h-4 flex-shrink-0 ${orderType === 'DELIVERY' ? 'text-emerald-600' : 'text-slate-400'}`} />
+              <span className="font-bold text-xs sm:text-sm truncate">Home Delivery</span>
+            </div>
+            <p className="text-[10px] sm:text-[11px] text-slate-500 leading-tight">
+              {shopDetails?.acceptsDelivery
+                ? cartPricing.deliveryFee === 0
+                  ? 'Free delivery to your address'
+                  : `₹${cartPricing.deliveryFee} delivery fee`
+                : 'No delivery — collect at stall'}
+            </p>
           </button>
         </div>
 
@@ -910,6 +1009,101 @@ export const CheckoutView: React.FC = () => {
               placeholder="e.g. Table 4, Counter Seat 2"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 placeholder-slate-400 focus:ring-2 focus:ring-orange-500 focus:outline-none"
             />
+          </div>
+        )}
+
+        {orderType === 'DELIVERY' && (
+          <div className="pt-2 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-600">
+                Saved Addresses
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddressModalView(savedAddresses.length > 0 ? 'select' : 'form');
+                  setIsAddressModalOpen(true);
+                }}
+                className="text-[11px] font-extrabold text-orange-600 hover:text-orange-700 cursor-pointer"
+              >
+                {savedAddresses.length > 0 ? 'Change / Add New' : '+ Add Address'}
+              </button>
+            </div>
+
+            {savedAddresses.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {savedAddresses.slice(0, 4).map((addr) => {
+                  const formatted = formatAddressSummary(addr);
+                  const active = deliveryAddress.trim() === formatted.trim();
+                  return (
+                    <button
+                      key={addr.id}
+                      type="button"
+                      onClick={() => {
+                        setDeliveryAddress(formatted);
+                        setDeliveryLandmark(addr.instructions || addr.buildingStreet || '');
+                      }}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-emerald-300'
+                      }`}
+                    >
+                      {addr.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Fixed Delivery Address (Flat / Building / Street / Area) *
+              </label>
+              <textarea
+                rows={2}
+                value={deliveryAddress}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+                placeholder="e.g. B-204, Sai Heights, Near Naigaon East Station"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50/20 text-xs font-medium text-slate-800 placeholder-slate-400 focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Landmark / Floor (Optional)
+              </label>
+              <input
+                type="text"
+                value={deliveryLandmark}
+                onChange={(e) => setDeliveryLandmark(e.target.value)}
+                placeholder="e.g. Opposite Medical Store, 2nd floor"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 placeholder-slate-400 focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {orderType !== 'DELIVERY' && (
+          <div className="pt-1 space-y-1.5">
+            <span className="block text-[11px] font-bold text-slate-600">
+              Travelling? Let the stall know when you&apos;ll reach (optional):
+            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {['10 mins', '15 mins', '25 mins'].map((eta) => (
+                <button
+                  key={eta}
+                  type="button"
+                  onClick={() => setArrivalEta(arrivalEta === eta ? null : eta)}
+                  className={`px-3 py-1 rounded-full border text-[11px] font-bold transition-colors cursor-pointer ${
+                    arrivalEta === eta
+                      ? 'bg-orange-600 border-orange-600 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Arriving in {eta}
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -1540,6 +1734,82 @@ export const CheckoutView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Saved / New Delivery Address Modal */}
+      <LocationPickerModal
+        isOpen={isAddressModalOpen}
+        canClose={true}
+        initialView={addressModalView}
+        currentUser={currentUser}
+        activeLocation={(() => {
+          try {
+            const raw = localStorage.getItem('foodfax_active_location');
+            if (raw) {
+              const p = JSON.parse(raw);
+              if (p.confirmed && p.latitude && p.longitude) {
+                return {
+                  latitude: p.latitude,
+                  longitude: p.longitude,
+                  area: p.area || '',
+                  city: p.city || '',
+                  mode: p.mode || 'locked',
+                  addressId: p.addressId,
+                };
+              }
+            }
+          } catch {}
+          return {
+            latitude: currentUser?.latitude || 0,
+            longitude: currentUser?.longitude || 0,
+            area: currentUser?.area || '',
+            city: currentUser?.city || '',
+            mode: 'locked' as const,
+          };
+        })()}
+        gpsLoading={addressGpsLoading}
+        gpsMessage={addressGpsMessage}
+        onClose={() => {
+          setIsAddressModalOpen(false);
+          setAddressGpsMessage(null);
+        }}
+        onTriggerGps={async () => {
+          setAddressGpsLoading(true);
+          setAddressGpsMessage(null);
+          try {
+            const coords = await getBrowserLocation();
+            const rev = await addressService.reverseGeocodeArea(coords.latitude, coords.longitude);
+            setDeliveryAddress((prev) => prev || rev.fullAddress || `${rev.area}, ${rev.city}`);
+            setAddressGpsMessage(`Detected: ${rev.area}, ${rev.city}`);
+            setTimeout(() => {
+              setIsAddressModalOpen(false);
+              setAddressGpsMessage(null);
+            }, 600);
+          } catch (err: any) {
+            setAddressGpsMessage(err?.message || 'Unable to access GPS.');
+          } finally {
+            setAddressGpsLoading(false);
+          }
+        }}
+        onSelectLocation={(loc) => {
+          if (loc.fullAddress) {
+            setDeliveryAddress(loc.fullAddress);
+          }
+          const matched = loc.addressId ? savedAddresses.find((a) => a.id === loc.addressId) : null;
+          if (matched) {
+            setDeliveryLandmark(matched.instructions || matched.buildingStreet || '');
+          }
+          setIsAddressModalOpen(false);
+        }}
+        onAddressSaved={(list, primary) => {
+          setSavedAddresses(list);
+          setDeliveryAddress(formatAddressSummary(primary));
+          setDeliveryLandmark(primary.instructions || primary.buildingStreet || '');
+        }}
+        onRequireSignIn={() => {
+          setIsAddressModalOpen(false);
+          navigate('/login?redirect=/checkout');
+        }}
+      />
     </div>
   );
 };

@@ -33,7 +33,7 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
     // 1. Validate Shop: must exist, be active, not suspended, and open
     const { data: shop, error: shopErr } = await supabase
       .from('shops')
-      .select('id, name, is_active, is_open, is_suspended')
+      .select('id, name, is_active, is_open, is_suspended, accepts_delivery')
       .eq('id', targetShopId)
       .maybeSingle();
 
@@ -147,8 +147,22 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       order.paymentMethod === 'PAY_ONLINE' || dbOrder?.payment_method === 'PAY_ONLINE'
         ? 'PAY_ONLINE'
         : 'CASH_AT_COUNTER';
+    const rawOrderType = String(order.orderType || dbOrder?.order_type || 'TAKEAWAY').toUpperCase();
+    if (rawOrderType === 'DELIVERY' && shop.accepts_delivery === false) {
+      sendJson(
+        res,
+        422,
+        { success: false, message: 'This stall does not provide home delivery. Please choose Takeaway or Dine-In.' },
+        req
+      );
+      return;
+    }
     const orderType =
-      order.orderType === 'DINE_IN' || dbOrder?.order_type === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
+      rawOrderType === 'DELIVERY'
+        ? 'DELIVERY'
+        : rawOrderType === 'DINE_IN'
+        ? 'DINE_IN'
+        : 'TAKEAWAY';
 
     // 4. Explicit schema whitelist (prevents mass-assignment & forged payment_status)
     const finalOrder = {

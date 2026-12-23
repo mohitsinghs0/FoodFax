@@ -2,7 +2,8 @@ import React from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter } from '../../context/RouterContext';
 import { UserRole } from '../../types';
-import { ShieldAlert, ArrowLeft, LogIn } from 'lucide-react';
+import { ShieldAlert, ArrowLeft } from 'lucide-react';
+import { FoodFaxLogo } from './FoodFaxLogo';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -22,7 +23,8 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   if (isLoading) {
     return (
       <div className="min-h-[60vh] flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-10 h-10 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mb-3" />
+        <FoodFaxLogo size="md" className="mb-4" />
+        <div className="w-8 h-8 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mb-3" />
         <p className="text-xs font-semibold text-slate-500">Restoring FoodFax session...</p>
       </div>
     );
@@ -36,8 +38,8 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return (
       <div className="min-h-[70vh] flex flex-col items-center justify-center p-4 sm:p-6 text-center animate-in fade-in duration-200">
         <div className="bg-white max-w-md w-full rounded-3xl border border-slate-200/80 p-6 sm:p-8 shadow-sm space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mx-auto shadow-inner">
-            <LogIn className="w-8 h-8" />
+          <div className="mx-auto flex justify-center">
+            <FoodFaxLogo size="xl" />
           </div>
 
           <div className="space-y-1.5">

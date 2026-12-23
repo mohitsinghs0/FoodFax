@@ -1,6 +1,7 @@
 import React from 'react';
 import { useRouter } from '../../context/RouterContext';
 import { ShieldCheck, Heart, MapPin, Store, Sparkles, Lock } from 'lucide-react';
+import { FoodFaxLogo } from './FoodFaxLogo';
 
 export const Footer: React.FC = () => {
   const { navigate } = useRouter();
@@ -12,7 +13,8 @@ export const Footer: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
           {/* Brand Info */}
           <div className="md:col-span-2 space-y-3">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
+              <FoodFaxLogo size="sm" />
               <span className="text-xl font-black text-white tracking-tight">FoodFax</span>
               <span className="px-2 py-0.5 rounded-full bg-orange-600/30 text-orange-400 text-[10px] font-black uppercase tracking-wider border border-orange-500/30">
                 Vasai-Virar

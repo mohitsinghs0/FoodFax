@@ -761,8 +761,10 @@ export const orderService = {
     customerId?: string;
     customerName: string;
     customerPhone: string;
-    orderType: 'TAKEAWAY' | 'DINE_IN';
+    orderType: 'TAKEAWAY' | 'DINE_IN' | 'DELIVERY';
     tableNumber?: string;
+    deliveryAddress?: string;
+    deliveryLandmark?: string;
     paymentMethod: 'CASH_AT_COUNTER' | 'PAY_ONLINE';
     paymentStatus?: 'PENDING' | 'PAID' | 'COLLECT_ON_DELIVERY';
     utrNumber?: string;
@@ -809,6 +811,8 @@ export const orderService = {
       tokenNumber,
       orderType: data.orderType,
       tableNumber: data.tableNumber,
+      deliveryAddress: data.deliveryAddress,
+      deliveryLandmark: data.deliveryLandmark,
       paymentMethod: data.paymentMethod,
       paymentStatus: initialPaymentStatus,
       utrNumber: data.utrNumber,

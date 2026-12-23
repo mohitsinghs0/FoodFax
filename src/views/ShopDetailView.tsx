@@ -7,7 +7,7 @@ import { menuService } from '../services/menuService';
 import { offerService } from '../services/offerService';
 import { Shop, MenuItem, ShopCategory, ShopOffer } from '../types';
 import { MenuItemCard } from '../components/shop/MenuItemCard';
-import { FarDistanceNoticeModal } from '../components/shop/FarDistanceNoticeModal';
+import { FarDistanceNoticeModal, resolveShopEntryNoticeFlags } from '../components/shop/FarDistanceNoticeModal';
 import { ShopOffersSheet } from '../components/shop/ShopOffersSheet';
 import {
   ArrowLeft,
@@ -194,13 +194,19 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
     return shop.location?.distanceKm;
   }, [shop]);
 
-  const isFarAwayNoticeVisible =
-    !loading &&
-    Boolean(shop) &&
-    !isFarNoticeDismissed &&
-    distanceKm !== undefined &&
-    distanceKm > PRIMARY_NEARBY_RADIUS_KM &&
-    distanceKm <= MAX_VISIBLE_RADIUS_KM;
+  const entryNotice = useMemo(
+    () =>
+      resolveShopEntryNoticeFlags({
+        distanceKm,
+        acceptsDelivery: shop?.acceptsDelivery,
+        primaryRadiusKm: PRIMARY_NEARBY_RADIUS_KM,
+        maxRadiusKm: MAX_VISIBLE_RADIUS_KM,
+      }),
+    [distanceKm, shop?.acceptsDelivery]
+  );
+
+  const isEntryNoticeVisible =
+    !loading && Boolean(shop) && !isFarNoticeDismissed && entryNotice.shouldShow;
 
   const shopCoords = useMemo(() => resolveShopCoordinates(shop), [shop]);
 
@@ -389,7 +395,17 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
               <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-orange-500 text-white uppercase tracking-wider">
                 {shop.stallType}
               </span>
-              {shop.isPureVeg && (
+              {shop.acceptsDelivery ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200/70 text-[11px] font-semibold">
+                <Bike className="w-3.5 h-3.5 text-blue-600" />
+                <span>Delivery Available</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-50 text-orange-800 border border-orange-200/70 text-[11px] font-semibold">
+                <span>Pickup Only (No Delivery)</span>
+              </span>
+            )}
+            {shop.isPureVeg && (
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-600 text-white uppercase tracking-wider flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-white" /> Pure Veg
                 </span>
@@ -482,6 +498,16 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
               <Check className="w-3.5 h-3.5 text-emerald-600" />
               <span>{shop.stallType}</span>
             </span>
+            {shop.acceptsDelivery ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 border border-blue-200/70 text-[11px] font-semibold">
+                <Bike className="w-3.5 h-3.5 text-blue-600" />
+                <span>Delivery Available</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-50 text-orange-800 border border-orange-200/70 text-[11px] font-semibold">
+                <span>Pickup Only (No Delivery)</span>
+              </span>
+            )}
             {shop.isPureVeg && (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[11px] font-semibold">
                 <span className="w-2 h-2 rounded-full bg-emerald-600" />
@@ -733,11 +759,14 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
         </div>
       )}
 
-      {/* Far-Distance Notice Bottom Sheet (2–3 km range) */}
+      {/* Combined No-Delivery & Far-Distance Notice Bottom Sheet */}
       <FarDistanceNoticeModal
-        isOpen={isFarAwayNoticeVisible}
+        isOpen={isEntryNoticeVisible}
         distanceKm={distanceKm ?? 0}
         shopName={shop.name}
+        isFarAway={entryNotice.isFarAway}
+        noDelivery={entryNotice.noDelivery}
+        tableServiceAvailable={Boolean(shop.tableServiceAvailable)}
         onDismiss={() => setIsFarNoticeDismissed(true)}
       />
 

@@ -92,6 +92,7 @@ describe('Cart Offers & Pricing Engine', () => {
 
   it('shows remaining amount nudge before Free Delivery unlocks', () => {
     const pricing = calculateCartPricing(160, baseShop, offers, {
+      orderType: 'DELIVERY',
       nowMs: new Date('2026-12-22T12:00:00.000Z').getTime(),
     });
     assert.equal(pricing.deliveryFee, 30);
@@ -104,6 +105,7 @@ describe('Cart Offers & Pricing Engine', () => {
 
   it('unlocks Free Delivery at ₹200 and caps PERCENT_OFF cleanly at maxDiscountCap', () => {
     const pricing = calculateCartPricing(300, baseShop, offers, {
+      orderType: 'DELIVERY',
       couponCode: 'MEGA50',
       nowMs: new Date('2026-12-22T12:00:00.000Z').getTime(),
     });
@@ -118,7 +120,7 @@ describe('Cart Offers & Pricing Engine', () => {
     const nowMs = new Date('2026-12-22T12:00:00.000Z').getTime();
     assert.equal(isOfferCurrentlyValid(offers[3], nowMs), false);
     assert.equal(isOfferCurrentlyValid({ ...offers[0], isActive: false }, nowMs), false);
-    const pricing = calculateCartPricing(100, baseShop, [offers[3]], { nowMs });
+    const pricing = calculateCartPricing(100, baseShop, [offers[3]], { orderType: 'DELIVERY', nowMs });
     assert.equal(pricing.discountAmount, 0);
     assert.equal(pricing.grandTotal, 130);
   });
