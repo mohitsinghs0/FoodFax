@@ -138,6 +138,25 @@ export async function resolveVerifiedPaymentContext(
 
     let shopApiKeyOverride: string | undefined;
     if (order.shop_id) {
+      const { data: orderShop } = await supabase
+        .from('shops')
+        .select('is_open, is_active, is_suspended')
+        .eq('id', order.shop_id)
+        .maybeSingle();
+      if (orderShop && (orderShop.is_active === false || orderShop.is_suspended === true)) {
+        return {
+          ok: false,
+          statusCode: 422,
+          body: { success: false, message: 'Shop is inactive or unavailable.' },
+        };
+      }
+      if (orderShop && orderShop.is_open === false) {
+        return {
+          ok: false,
+          statusCode: 422,
+          body: { success: false, message: 'Shop is currently closed and not accepting orders.' },
+        };
+      }
       shopApiKeyOverride = await fetchShopUpiQrPayKey(supabase, order.shop_id);
     }
 

@@ -6,6 +6,7 @@ import { shopService } from '../services/shopService';
 import { offerService } from '../services/offerService';
 import { paymentService } from '../services/paymentService';
 import { orderService } from '../services/orderService';
+import { generateUniqueOrderId } from '../services/sync/tokenSync';
 import { addressService, formatAddressSummary } from '../services/addressService';
 import { LocationPickerModal } from '../components/common/LocationPickerModal';
 import { getBrowserLocation } from '../services/geoService';
@@ -158,20 +159,40 @@ export const CheckoutView: React.FC = () => {
   }, [currentUser]);
 
   useEffect(() => {
-    if (shopId) {
-      Promise.all([
-        shopService.getShop(shopId),
-        offerService.getShopOffers(shopId).catch(() => []),
-      ]).then(([s, offersList]) => {
-        if (s) {
-          setShopDetails(s);
-          if (s.isOnlinePaymentEnabled === false) {
-            setPaymentMethod('CASH_AT_COUNTER');
-          }
+    if (!shopId) return;
+    let active = true;
+
+    Promise.all([
+      shopService.getShop(shopId),
+      offerService.getShopOffers(shopId).catch(() => []),
+    ]).then(([s, offersList]) => {
+      if (!active) return;
+      if (s) {
+        setShopDetails(s);
+        if (s.isOnlinePaymentEnabled === false) {
+          setPaymentMethod('CASH_AT_COUNTER');
         }
-        setShopOffers(offersList || []);
-      });
-    }
+      }
+      setShopOffers(offersList || []);
+    });
+
+    const unsubscribeShops = shopService.subscribeToShops((updatedShops) => {
+      if (!active) return;
+      const cleanId = String(shopId || '').trim().toLowerCase();
+      const matched = updatedShops.find(
+        (s) =>
+          String(s.id || '').trim().toLowerCase() === cleanId ||
+          String(s.slug || '').trim().toLowerCase() === cleanId
+      );
+      if (matched) {
+        setShopDetails(matched);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribeShops();
+    };
   }, [shopId]);
 
   // 1. Dedicated 5-minute countdown timer (only resets when modal opens in WAITING state)
@@ -512,6 +533,11 @@ export const CheckoutView: React.FC = () => {
 
     if (!shopId) return false;
 
+    if (shopDetails && !shopDetails.isOpen) {
+      setErrorMessage(`${shopDetails.name} is currently closed and not accepting orders.`);
+      return false;
+    }
+
     // 1. Client-side price & subtotal verification
     const priceValidation = validatePriceAndSubtotal(
       items.map((it) => ({
@@ -636,7 +662,7 @@ export const CheckoutView: React.FC = () => {
 
     // IF PAY ONLINE (Central Platform Merchant & UPI Gateway):
     // 1. DO NOT commit or save the order yet! Cart remains intact until payment is verified.
-    const tempTxnRef = `ord-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const tempTxnRef = generateUniqueOrderId('ord');
     setPendingOrderId(tempTxnRef);
     isCommittingRef.current = false;
     setPaymentStatus('WAITING');

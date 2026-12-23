@@ -149,9 +149,23 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
 
     loadShopData();
 
+    const unsubscribeShops = shopService.subscribeToShops((updatedShops) => {
+      if (!isMounted) return;
+      const cleanId = String(shopId || '').trim().toLowerCase();
+      const matched = updatedShops.find(
+        (s) =>
+          String(s.id || '').trim().toLowerCase() === cleanId ||
+          String(s.slug || '').trim().toLowerCase() === cleanId
+      );
+      if (matched) {
+        setShop(matched);
+      }
+    });
+
     return () => {
       isMounted = false;
       clearTimeout(safetyTimer);
+      unsubscribeShops();
     };
   }, [shopId]);
 
@@ -435,6 +449,13 @@ export const ShopDetailView: React.FC<ShopDetailViewProps> = ({ shopId }) => {
                   </span>
                 )}
               </div>
+
+              {!shop.isOpen && (
+                <div className="mt-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>This stall is currently closed and not accepting orders right now.</span>
+                </div>
+              )}
 
               <div className="flex items-center gap-1.5 text-xs text-slate-600 mt-1 flex-wrap">
                 <MapPin className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />

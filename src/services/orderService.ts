@@ -9,6 +9,7 @@ import {
   canCustomerCancelOrder 
 } from '../utils/orderValidation';
 import { isSupabaseConfigured, supabase } from '../supabase';
+import { generateUniqueOrderId } from './sync/tokenSync';
 
 const ORDERS_STORAGE_KEY = 'foodflow_customer_orders';
 const ORDER_LISTENERS_MAP = new Map<string, Set<(order: Order) => void>>();
@@ -790,7 +791,26 @@ export const orderService = {
       total: data.total,
     });
 
-    // 2. Generate unique, shop-specific daily token using transactional atomic generator
+    // 1b. Live Shop Open Check: strictly block ordering if shop owner closed the stall
+    if (isSupabaseConfigured) {
+      const { data: liveShop, error: shopCheckErr } = await supabase
+        .from('shops')
+        .select('id, is_open, is_active, is_suspended')
+        .or(`id.eq.${data.shopId},slug.eq.${data.shopId}`)
+        .limit(1)
+        .maybeSingle();
+
+      if (!shopCheckErr && liveShop) {
+        if (liveShop.is_active === false || liveShop.is_suspended === true) {
+          throw new Error('This stall is currently unavailable.');
+        }
+        if (liveShop.is_open === false) {
+          throw new Error('This shop is currently closed and not accepting orders.');
+        }
+      }
+    }
+
+    // 2. Generate globally unique 6-digit token & unique order ID (never resets to 101 daily)
     const tokenInt = await firestoreSync.generateOrderToken(data.shopId);
     const tokenNumber = `#${tokenInt}`;
 
@@ -800,7 +820,7 @@ export const orderService = {
       (data.paymentMethod === 'PAY_ONLINE' ? 'PENDING' : 'COLLECT_ON_DELIVERY');
 
     const newOrder: Order = {
-      id: data.id || `ord-${Date.now().toString().slice(-6)}`,
+      id: data.id || generateUniqueOrderId('ord'),
       shopId: data.shopId,
       shopName: data.shopName,
       shopImage: data.shopImage,

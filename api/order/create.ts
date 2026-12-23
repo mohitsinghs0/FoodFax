@@ -120,29 +120,29 @@ export default async function handler(req: IncomingMessage & { body?: any }, res
       });
     }
 
-    // 3. Generate atomic daily token number on server
+    // 3. Generate unique 6-digit token on server (never resets to #101 daily)
     let resolvedToken: string | null = null;
-    try {
-      const { data: rpcDaily } = await supabase.rpc('generate_daily_shop_token', { p_shop_id: targetShopId });
-      if (typeof rpcDaily === 'number' && rpcDaily > 0) {
-        resolvedToken = `#${rpcDaily}`;
-      }
-    } catch {
-      // ignore and try next_token
-    }
-
-    if (!resolvedToken) {
-      try {
-        const { data: nextTok } = await supabase.rpc('next_token', { p_shop_id: targetShopId });
-        if (nextTok) {
-          resolvedToken = String(nextTok).startsWith('#') ? String(nextTok) : `#${nextTok}`;
-        }
-      } catch {
-        // fallback below
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidateNum = 100000 + Math.floor(Math.random() * 900000);
+      const candidateStr = `#${candidateNum}`;
+      const { data: existingTok } = await supabase
+        .from('orders')
+        .select('id')
+        .eq('shop_id', targetShopId)
+        .eq('token_number', candidateStr)
+        .limit(1)
+        .maybeSingle();
+      if (!existingTok) {
+        resolvedToken = candidateStr;
+        break;
       }
     }
 
-    const tokenNumber = resolvedToken || String(dbOrder?.token_number || order.tokenNumber || '#101');
+    const tokenNumber =
+      resolvedToken ||
+      (dbOrder?.token_number && String(dbOrder.token_number) !== '#101'
+        ? String(dbOrder.token_number)
+        : `#${100000 + (Date.now() % 900000)}`);
     const paymentMethod =
       order.paymentMethod === 'PAY_ONLINE' || dbOrder?.payment_method === 'PAY_ONLINE'
         ? 'PAY_ONLINE'

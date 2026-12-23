@@ -1,12 +1,57 @@
 import { supabase, isSupabaseConfigured } from '../../supabase';
 
-export const tokenSync = {
-  async generateOrderToken(shopId: string): Promise<number> {
-    const todayStr = new Date().toLocaleDateString('en-CA'); // 'YYYY-MM-DD'
-    const dailyTokensKey = `foodflow_daily_tokens_${shopId}_${todayStr}`;
-    const usedToday = new Set<number>();
+function generateRandomSixDigitToken(): number {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return 100000 + (buf[0] % 900000);
+  }
+  return 100000 + Math.floor(Math.random() * 900000);
+}
 
-    // 1. Try atomic database RPC first when Supabase is configured
+export function generateUniqueOrderId(prefix: string = 'ord'): string {
+  const tsPart = Date.now().toString(36).toUpperCase();
+  let randPart = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    randPart = (buf[0] % 1679616).toString(36).toUpperCase().padStart(4, '0');
+  } else {
+    randPart = Math.floor(Math.random() * 1679616).toString(36).toUpperCase().padStart(4, '0');
+  }
+  return `${prefix}-${tsPart}-${randPart}`;
+}
+
+export const tokenSync = {
+  /**
+   * Generates a globally unique 6-digit order token (100000–999999) that NEVER
+   * resets to #101 each morning, checking recent/active orders to prevent collisions.
+   */
+  async generateOrderToken(shopId: string): Promise<number> {
+    const usedTokens = new Set<number>();
+
+    // 1. Collect tokens from local orders cache (ignore legacy demo orders)
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const stored = localStorage.getItem('foodflow_customer_orders');
+        if (stored) {
+          const localList = JSON.parse(stored);
+          if (Array.isArray(localList)) {
+            for (const ord of localList) {
+              if (ord?.isDemo || String(ord?.id || '').startsWith('ord-100')) continue;
+              if (ord?.tokenNumber) {
+                const num = parseInt(String(ord.tokenNumber).replace(/\D/g, ''), 10);
+                if (!isNaN(num)) usedTokens.add(num);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    // 2. Collect recent tokens from Supabase orders for this shop (if configured)
     if (isSupabaseConfigured) {
       try {
         let canonicalShopId = shopId;
@@ -22,86 +67,19 @@ export const tokenSync = {
           // use shopId as-is
         }
 
-        const { data: rpcToken, error: rpcErr } = await supabase.rpc('generate_daily_shop_token', {
-          p_shop_id: canonicalShopId,
-        });
-        if (!rpcErr && typeof rpcToken === 'number' && Number.isFinite(rpcToken) && rpcToken > 0) {
-          return rpcToken;
-        }
-      } catch {
-        // Fall through to deterministic local + remote orders fallback
-      }
-    }
-
-    // 2. Check daily tokens reservation cache
-    try {
-      const storedDaily = localStorage.getItem(dailyTokensKey);
-      if (storedDaily) {
-        const parsed = JSON.parse(storedDaily);
-        if (Array.isArray(parsed)) {
-          parsed.forEach((t) => {
-            const num = parseInt(String(t), 10);
-            if (!isNaN(num)) usedToday.add(num);
-          });
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    // 3. Check local orders created TODAY for this shop (ignore demo/mock orders)
-    try {
-      const stored = localStorage.getItem('foodflow_customer_orders');
-      if (stored) {
-        const localList = JSON.parse(stored);
-        if (Array.isArray(localList)) {
-          for (const ord of localList) {
-            if (ord.isDemo || ord.id?.startsWith('ord-100')) continue;
-            if (ord.shopId === shopId && ord.tokenNumber && ord.createdAt) {
-              const ordDate = new Date(ord.createdAt).toLocaleDateString('en-CA');
-              if (ordDate === todayStr) {
-                const num = parseInt(String(ord.tokenNumber).replace(/\D/g, ''), 10);
-                if (!isNaN(num)) usedToday.add(num);
-              }
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    // 4. Check remote orders created TODAY for this shop in database (if session permits)
-    if (isSupabaseConfigured) {
-      try {
-        let canonicalShopId = shopId;
-        try {
-          const { data: matchedShop } = await supabase
-            .from('shops')
-            .select('id')
-            .or(`id.eq.${shopId},slug.eq.${shopId}`)
-            .limit(1)
-            .maybeSingle();
-          if (matchedShop?.id) canonicalShopId = matchedShop.id;
-        } catch {
-          // ignore
-        }
-
-        const startOfDay = new Date();
-        startOfDay.setHours(0, 0, 0, 0);
-        const { data: todayOrders } = await supabase
+        const { data: recentOrders } = await supabase
           .from('orders')
-          .select('token_number, created_at, is_demo')
+          .select('token_number, is_demo')
           .or(`shop_id.eq.${canonicalShopId},shop_id.eq.${shopId}`)
-          .gte('created_at', startOfDay.toISOString())
+          .order('created_at', { ascending: false })
           .limit(200);
 
-        if (todayOrders && Array.isArray(todayOrders)) {
-          for (const ord of todayOrders) {
+        if (recentOrders && Array.isArray(recentOrders)) {
+          for (const ord of recentOrders) {
             if (ord.is_demo) continue;
             if (ord.token_number) {
               const num = parseInt(String(ord.token_number).replace(/\D/g, ''), 10);
-              if (!isNaN(num)) usedToday.add(num);
+              if (!isNaN(num)) usedTokens.add(num);
             }
           }
         }
@@ -110,34 +88,12 @@ export const tokenSync = {
       }
     }
 
-    // 5. Check persistent last token counter for today
-    try {
-      const lastTokenToday = localStorage.getItem(`foodflow_last_token_${shopId}_${todayStr}`);
-      if (lastTokenToday) {
-        const lastNum = parseInt(lastTokenToday, 10);
-        if (!isNaN(lastNum)) {
-          for (let i = 101; i <= lastNum; i++) {
-            usedToday.add(i);
-          }
-        }
-      }
-    } catch {
-      // ignore
+    let candidate = generateRandomSixDigitToken();
+    let attempts = 0;
+    while (usedTokens.has(candidate) && attempts < 25) {
+      candidate = generateRandomSixDigitToken();
+      attempts += 1;
     }
-
-    let nextToken = 101;
-    while (usedToday.has(nextToken)) {
-      nextToken += 1;
-    }
-
-    usedToday.add(nextToken);
-    try {
-      localStorage.setItem(dailyTokensKey, JSON.stringify(Array.from(usedToday)));
-      localStorage.setItem(`foodflow_last_token_${shopId}_${todayStr}`, String(nextToken));
-    } catch {
-      // ignore
-    }
-
-    return nextToken;
+    return candidate;
   },
 };

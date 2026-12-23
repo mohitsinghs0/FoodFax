@@ -172,17 +172,21 @@ export const MenuItemCard: React.FC<MenuItemCardProps> = ({
             >
               SOLD OUT
             </button>
+          ) : !shop.isOpen ? (
+            <button
+              id={`add-btn-${item.id}`}
+              type="button"
+              disabled
+              className="w-full h-[40px] rounded-xl border bg-slate-100 border-slate-200 text-slate-500 text-xs font-extrabold tracking-wide cursor-not-allowed shadow-sm"
+            >
+              CLOSED
+            </button>
           ) : quantity === 0 ? (
             <button
               id={`add-btn-${item.id}`}
               type="button"
               onClick={() => addItem(item, shop)}
-              disabled={!shop.isOpen}
-              className={`relative w-full h-[40px] rounded-xl border text-[15px] font-black tracking-wide transition-all shadow-[0_4px_12px_rgba(15,23,42,0.08)] active:scale-95 flex items-center justify-center touch-manipulation ${
-                shop.isOpen
-                  ? 'bg-[#ECFDF3] border-[#0E9F6E] text-[#047857] hover:bg-[#D1FAE5] cursor-pointer'
-                  : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-              }`}
+              className="relative w-full h-[40px] rounded-xl border text-[15px] font-black tracking-wide transition-all shadow-[0_4px_12px_rgba(15,23,42,0.08)] active:scale-95 flex items-center justify-center touch-manipulation bg-[#ECFDF3] border-[#0E9F6E] text-[#047857] hover:bg-[#D1FAE5] cursor-pointer"
             >
               <span>ADD</span>
               <Plus className="w-3.5 h-3.5 stroke-[2.75] absolute top-1 right-1.5" />

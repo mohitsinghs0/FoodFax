@@ -49,8 +49,22 @@ export const CartView: React.FC = () => {
       setOffers(offerRes || []);
     });
 
+    const unsubscribeShops = shopService.subscribeToShops((updatedShops) => {
+      if (!active) return;
+      const cleanId = String(shopId || '').trim().toLowerCase();
+      const matched = updatedShops.find(
+        (s) =>
+          String(s.id || '').trim().toLowerCase() === cleanId ||
+          String(s.slug || '').trim().toLowerCase() === cleanId
+      );
+      if (matched) {
+        setShopDetails(matched);
+      }
+    });
+
     return () => {
       active = false;
+      unsubscribeShops();
     };
   }, [shopId]);
 
@@ -335,10 +349,19 @@ export const CartView: React.FC = () => {
         </div>
       </div>
 
+      {/* Closed Shop Warning */}
+      {shopDetails && !shopDetails.isOpen && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center justify-between gap-2">
+          <span>{shopDetails.name} is currently closed and not accepting orders.</span>
+        </div>
+      )}
+
       {/* Checkout CTA */}
       <div className="pt-2">
         <button
+          disabled={Boolean(shopDetails && !shopDetails.isOpen)}
           onClick={() => {
+            if (shopDetails && !shopDetails.isOpen) return;
             if (!isAuthenticated && !currentUser) {
               if (typeof window !== 'undefined') {
                 sessionStorage.setItem('foodfax_post_login_redirect', '/checkout');
@@ -353,9 +376,17 @@ export const CartView: React.FC = () => {
             }
             navigate('/checkout');
           }}
-          className="w-full py-4 px-6 rounded-2xl bg-orange-600 hover:bg-orange-700 active:scale-[0.98] text-white font-black text-sm shadow-lg shadow-orange-600/20 flex items-center justify-center gap-2 transition-all cursor-pointer"
+          className={`w-full py-4 px-6 rounded-2xl font-black text-sm shadow-lg flex items-center justify-center gap-2 transition-all ${
+            shopDetails && !shopDetails.isOpen
+              ? 'bg-slate-200 text-slate-500 shadow-none cursor-not-allowed'
+              : 'bg-orange-600 hover:bg-orange-700 active:scale-[0.98] text-white shadow-orange-600/20 cursor-pointer'
+          }`}
         >
-          <span>Proceed to Checkout • ₹{pricing.grandTotal}</span>
+          <span>
+            {shopDetails && !shopDetails.isOpen
+              ? 'Stall Closed • Ordering Paused'
+              : `Proceed to Checkout • ₹${pricing.grandTotal}`}
+          </span>
           <ArrowRight className="w-5 h-5" />
         </button>
       </div>

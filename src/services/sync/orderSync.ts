@@ -21,14 +21,26 @@ export const orderSync = {
       try {
         const { data: matchedShop } = await supabase
           .from('shops')
-          .select('id')
+          .select('id, is_open, is_active, is_suspended')
           .or(`id.eq.${order.shopId},slug.eq.${order.shopId}`)
           .limit(1)
           .maybeSingle();
         if (matchedShop?.id) {
           resolvedShopId = matchedShop.id;
+          if (matchedShop.is_active === false || matchedShop.is_suspended === true) {
+            throw new Error('This stall is currently unavailable.');
+          }
+          if (matchedShop.is_open === false) {
+            throw new Error('This shop is currently closed and not accepting orders.');
+          }
         }
-      } catch (resolveErr) {
+      } catch (resolveErr: any) {
+        if (
+          resolveErr?.message?.includes('closed') ||
+          resolveErr?.message?.includes('unavailable')
+        ) {
+          throw resolveErr;
+        }
         console.warn('[Supabase] Warning resolving shop ID:', resolveErr);
       }
 
